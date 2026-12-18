@@ -157,7 +157,7 @@ let U = Lg("user"),
     `);
     const listEl = Q("#tpl-modal-list");
     if (listEl) {
-      listEl.onclick = ev => {
+      listEl.onclick = async ev => {
         const btn = ev.target.closest("[data-pick-tpl]");
         if (!btn) return;
         TID = +btn.dataset.pickTpl;
@@ -167,11 +167,11 @@ let U = Lg("user"),
         tpls();
         closeModal();
         if (typeof window.applyTemplateWithFullData === "function") {
-          window.applyTemplateWithFullData(window.TPL, Boolean(window._bwProfile));
+          await window.applyTemplateWithFullData(window.TPL, Boolean(window._bwProfile));
         } else if (typeof render === "function" && window._lastRenderData) {
-          render(window._lastRenderData, Boolean(window._bwProfile));
+          await render(window._lastRenderData, Boolean(window._bwProfile));
         }
-        notify("Template selected: " + window.TPL.name, "ok");
+        await rerenderAllHistoryToCurrentTemplate();
       };
     }
   }
@@ -213,13 +213,13 @@ let U = Lg("user"),
         } else if (typeof render === "function" && window._lastRenderData) {
           await render(window._lastRenderData, Boolean(window._bwProfile));
         }
-        notify("Template set: " + window.TPL.name, "ok");
+        await rerenderAllHistoryToCurrentTemplate();
       };
     }
     const box = Q("#tpl-picker");
     if (box) {
       drawTplPicker();
-      box.onclick = e => {
+      box.onclick = async e => {
         const card = e.target.closest("[data-tp]");
         if (!card) return;
         TID = +card.dataset.tp;
@@ -227,7 +227,7 @@ let U = Lg("user"),
         setTpl();
         drawTplPicker();
         tpls();
-        notify("Template set: " + window.TPL.name, "ok");
+        if (typeof rerenderAllHistoryToCurrentTemplate === "function") { await rerenderAllHistoryToCurrentTemplate(); }
       };
     }
     const openBtn = Q("#open-tpl-modal");
@@ -918,10 +918,10 @@ let U = Lg("user"),
 
   const FALLBACK_TABS = {
     three: { h: "3 Screenshots", d: "Upload Front, Back, and Profile photos", s: ["Front", "Back", "Profile"] },
-    two: { h: "2 Screenshot Basic ID", d: "Upload Profile, Front, and Back screenshots", s: ["Profile", "Front", "Back"] },
+    two: { h: "Front, Back & Profile Screenshots", d: "Upload Front, Back, and Profile screenshots", s: ["Front", "Back", "Profile"] },
     pdf: { h: "Upload PDF", d: "Upload your official Fayda PDF file", s: ["Fayda PDF"] },
     fan: { h: "Convert using FAN", d: "Request an OTP using your 16-digit FAN", s: [] },
-    qr: { h: "FAN + QR Screenshot", d: "Enter the FAN and upload the QR screenshot", s: ["QR Screenshot"] }
+swap: { h: "Template Interchange (Free)", d: "Upload an existing high-resolution ID card image (light, white, or dark background) to interchange its template for free (0 ETB).", s: ["Existing ID Card Image"], freeSwap: 1 }
   };
 
   function getTabs() { return hasApp ? TABS : FALLBACK_TABS; }
@@ -1008,11 +1008,9 @@ let U = Lg("user"),
   }
 
   if (hasApp) {
-    Object.assign(TABS.two, { h: "2 Screenshot Basic ID", d: "Upload Profile, Front, and Back screenshots", s: ["Profile", "Front", "Back"] });
+    Object.assign(TABS.two, { h: "3 Screenshot Basic ID", d: "Upload Profile, Front, and Back screenshots", s: ["Profile", "Front", "Back"] });
     TABS.fan = { h: "Convert using FAN", d: "Request an OTP using your 16-digit FAN", s: [] };
-    TABS.qr = { h: "FAN + QR Screenshot", d: "Enter the FAN and upload the QR screenshot", s: ["QR Screenshot"] };
-
-    try {
+try {
       const _pick = pick;
       pick = function (d, f, allFiles) { _pick(d, f, allFiles); cnt(); };
     } catch (_) {}
@@ -1081,13 +1079,15 @@ let U = Lg("user"),
       const batchStartIdx = H.length;
       const items = await window.runBulkPdfBatch(bw, async (rec, f, idx) => {
         sel.clear();
+        const snapB = typeof window.captureFullRenderSnapshot === "function" ? window.captureFullRenderSnapshot(f, bw) : null;
         H.push({
           email: (U && U.email) || "guest",
           fcn: rec.fcn,
           file: rec.file,
           seq: batchStartIdx + idx + 1,
           t: rec.t,
-          img: rec.img
+          img: rec.img,
+          snap: snapB
         });
         saveH();
         spend(1, { fcn: rec.fcn, file: rec.file, kind: "card" });
@@ -1157,13 +1157,15 @@ let U = Lg("user"),
     if (ok && !Q("#rs").classList.contains("hide")) {
       const f = typeof get === "function" ? get() : {};
       sel.clear();
+      const snapS = typeof window.captureFullRenderSnapshot === "function" ? window.captureFullRenderSnapshot(f, Boolean(window._bwProfile)) : null;
       const entry = {
         email: (U && U.email) || "guest",
         fcn: f.fan_number || f.id_number || (isFreeSwap ? "FREE-SWAP" : "—"),
         file: isFreeSwap ? "template_swap_free" : (f.full_name_en ? f.full_name_en.replace(/[^a-z0-9]+/gi, "_") : (Date.now() % 1e9) + "_pair"),
         seq: H.length + 1,
         t: Date.now(),
-        img: Q("#out").toDataURL("image/jpeg", .85)
+        img: Q("#out").toDataURL("image/jpeg", .85),
+        snap: snapS
       };
       H.push(entry);
       saveH();
@@ -1196,10 +1198,109 @@ let U = Lg("user"),
 
 
 
+  window.__pushInterchangeBatchToHistory = function(items = []) {
+    if (!Array.isArray(items) || !items.length) return;
+    items.forEach((it, idx) => {
+      H.push({
+        email: (U && U.email) || "guest",
+        fcn: it.fcn || "—",
+        file: it.file || "interchanged_pair",
+        seq: H.length + idx + 1,
+        t: it.t || (Date.now() + idx * 500),
+        img: it.img || "",
+        snap: it.snap || null
+      });
+    });
+    saveH();
+  };
+
+
+  window.addEventListener("hashchange", () => {
+    if ((location.hash || "").includes("history") && typeof paint === "function") {
+      try { paint(); } catch (_) {}
+    }
+  });
+
   function saveH() {
-for (let i = H.length - 1; ; i--) {
-      try { Sv("hist", H); return; }
-      catch (e) { if (i < 1) return; delete H[i].img; }
+    window.__faydaHistoryCache = H.slice();
+    try {
+      const compact = H.map((rec, idx) => {
+        if (!rec) return rec;
+        // Keep full img on the 6 most recent records so localStorage stays under quota
+        if (idx < Math.max(0, H.length - 6) && rec.img && rec.img.length > 180000) {
+          const copy = Object.assign({}, rec);
+          delete copy.snap;
+          return copy;
+        }
+        return rec;
+      });
+      Sv("hist", compact);
+      return;
+    } catch (_) {}
+    for (let i = 0; i < H.length - 1; i++) {
+      try {
+        const copy = H.map((rec, idx) => {
+          if (!rec) return rec;
+          const c = Object.assign({}, rec);
+          if (idx <= i) { delete c.snap; delete c.img; }
+          return c;
+        });
+        Sv("hist", copy);
+        return;
+      } catch (_) {}
+    }
+  }
+
+  
+  // Per-item History Template Picker: change the template for a specific saved History output on demand
+  window.changeHistoryItemTemplate = async function (hIdx, tplId) {
+    if (!Array.isArray(H) || !H[hIdx]) return;
+    const rec = H[hIdx];
+    if (!rec.snap || !rec.snap.fields) {
+      return notify("This older record has no saved snapshot — please re-convert to switch its template.", "warn");
+    }
+    const targetTpl = (window.ALL_TPLS || []).find(t => String(t.id) === String(tplId));
+    if (!targetTpl || typeof window.renderSnapshotToDataUrl !== "function") {
+      return notify("Selected template not available.", "err");
+    }
+    const nextUrl = await window.renderSnapshotToDataUrl(rec.snap, targetTpl);
+    if (nextUrl) {
+      rec.img = nextUrl;
+      rec.tplId = targetTpl.id;
+      rec.tplName = targetTpl.name || ("Template " + targetTpl.id);
+      if (typeof Sv === "function") Sv("hist", H);
+      if (typeof route === "function") route();
+      notify(`Updated output to ${rec.tplName} ✓`, "ok");
+    }
+  };
+
+async function rerenderAllHistoryToCurrentTemplate() {
+    if (!Array.isArray(H) || !H.length || typeof window.renderSnapshotToDataUrl !== "function") return;
+    let changed = false;
+    for (let i = 0; i < H.length; i++) {
+      const rec = H[i];
+      if (!rec) continue;
+      if (rec.snap && rec.snap.fields) {
+        const nextUrl = await window.renderSnapshotToDataUrl(rec.snap, window.TPL);
+        if (nextUrl) {
+          rec.img = nextUrl;
+          changed = true;
+        }
+      } else {
+        // Keep older history records as-is with their previous template (no slow OCR or popup overlay on template switch)
+      }
+    }
+    if (changed) {
+      saveH();
+      if (Array.isArray(window._lastBulkItems)) {
+        window._lastBulkItems.forEach((it, idx) => {
+          const match = H.find(h => h && h.fcn === it.fcn && h.file === it.file) || H[idx];
+          if (match && match.img) it.img = match.img;
+        });
+      }
+      if (Q("#p-history") && !Q("#p-history").classList.contains("hide")) {
+        hist();
+      }
     }
   }
 
@@ -1221,7 +1322,7 @@ for (let i = H.length - 1; ; i--) {
           saveH();
         }
       }
-      notify(window._bwProfile ? "Profile switched to B&W" : "Profile switched to Color", "ok");
+      
     };
   }
 
@@ -1285,8 +1386,8 @@ for (let i = H.length - 1; ; i--) {
     });
   }
 
-  if (Q("#sel-next5")) {
-    Q("#sel-next5").onclick = () => {
+  if (Q("#sel-seq")) {
+    Q("#sel-seq").onclick = () => {
       if (!H.length) return notify("No conversions in history yet", "err");
       const curMax = sel.size ? Math.max(...sel) : -1;
       let start = curMax + 1;
@@ -1496,7 +1597,7 @@ for (let i = H.length - 1; ; i--) {
     setTpl();
     drawTplPicker();
     tpls();
-    notify("Template updated: " + window.TPL.name, "ok");
+    if (typeof rerenderAllHistoryToCurrentTemplate === "function") { rerenderAllHistoryToCurrentTemplate(); }
   };
 
   /* FAN → OTP → PDF */
