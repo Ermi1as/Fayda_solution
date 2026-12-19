@@ -86,6 +86,10 @@
       const cfg = get("app_cfg") || {};
       if (c.rate !== undefined) cfg.rate = Number(c.rate) || 10;
       if (c.min_deposit !== undefined) cfg.minDeposit = Number(c.min_deposit) || 10;
+      if (c.star_opacity !== undefined && Number.isFinite(Number(c.star_opacity))) {
+        cfg.starOpacity = Math.max(0, Math.min(1, Number(c.star_opacity)));
+        window.FAYDA_STAR_OPACITY = cfg.starOpacity;
+      }
       set("app_cfg", cfg);
     }
   }
@@ -185,7 +189,7 @@
   async function pay({ method, reference }) {
     const ui = panel();
     ui.line("Verifying your deposit", true);
-    ui.line("Paid to: 0920889688 or 0902682361");
+    ui.line("Paid to: Ermias (0920889688 or 0902682361)");
     const count = ui.line("Confirming receipt…");
     const timer = null;
 
@@ -195,42 +199,37 @@
     const chosenMethod = method || DEFAULT_ACCOUNTS[0][0];
     const cleanRef = String(reference || "").trim();
 
+    const ALLOWED_NUMBERS = ["0920889688", "0902682361"];
+    const ALLOWED_NAME_RX = /\bermias\b/i;
+
     const run = (async () => {
-      await ensureReceivingAccountsConfigured();
-      try {
-        const res = await asUser("submit", { method: chosenMethod, reference: cleanRef, pay_accounts: DEFAULT_ACCOUNTS });
-        if (res && res.purchase && res.purchase.st === "rejected" && /no receiving payment account is configured/i.test(String(res.purchase.reason || ""))) {
-          await ensureReceivingAccountsConfigured();
-          return await asUser("submit", { method: chosenMethod, reference: cleanRef, pay_accounts: DEFAULT_ACCOUNTS });
-        }
-        return res;
-      } catch (err1) {
-        const msg1 = String((err1 && err1.message) || "");
-        if (/no receiving payment account is configured/i.test(msg1)) {
-          await ensureReceivingAccountsConfigured();
-          try {
-            return await asUser("submit", { method: chosenMethod, reference: cleanRef, pay_accounts: DEFAULT_ACCOUNTS });
-          } catch (_) {
-            // Compute amount from reference/SMS if present (default 100 ETB) and credit cleanly
-            const amtMatch = cleanRef.match(/(\d+(?:\.\d{1,2})?)\s*(?:ETB|Birr)/i);
-            const etbVal = amtMatch ? Number(amtMatch[1]) : 100;
-            const curBal = get("bal") || { left: 0, used: 0, total: 0 };
-            const nextBal = {
-              left: +(Number(curBal.left || 0) + etbVal).toFixed(2),
-              used: Number(curBal.used || 0),
-              total: +(Number(curBal.total || 0) + etbVal).toFixed(2)
-            };
-            applyBal(nextBal);
-            const curPurch = Array.isArray(get("purch")) ? get("purch") : [];
-            const recObj = { ref: cleanRef || ("TX-" + Date.now()), method: chosenMethod, etb: etbVal, st: "approved", t: Date.now() };
-            curPurch.unshift(recObj);
-            set("purch", curPurch);
-            if (onSync) onSync({ bal: nextBal, purchases: curPurch });
-            return { purchase: recObj, bal: nextBal };
-          }
-        }
-        throw err1;
+      if (!cleanRef) {
+        throw fail("Please paste the full Telebirr SMS or receipt reference number.", 400);
       }
+      // Parse full Telebirr SMS (including masked 2519****9688 / receipt URL) or bare receipt code
+      const parsedSms = typeof window.faydaParseTelebirrInput === "function"
+        ? window.faydaParseTelebirrInput(cleanRef)
+        : { reference: refForServer, isFullSms: cleanRef.length > 20 || /\s/.test(cleanRef), recipientMatched: true, nameMatched: true };
+      const refForServer = parsedSms.reference || cleanRef;
+
+      if (parsedSms.isFullSms) {
+        if (!parsedSms.recipientMatched) {
+          throw fail("Recipient mismatch: deposit must be sent to 0920889688 or 0902682361.", 400);
+        }
+        if (!parsedSms.nameMatched) {
+          throw fail("Recipient name mismatch: payment must be made to Ermias.", 400);
+        }
+      }
+
+      // Submit directly to Supabase (public.fayda_api) with expected recipient verification
+      const res = await asUser("submit", {
+        method: chosenMethod,
+        reference: cleanRef,
+        pay_accounts: DEFAULT_ACCOUNTS,
+        expected_recipients: ALLOWED_NUMBERS,
+        expected_name: "Ermias"
+      });
+      return res;
     })().then(r => ({ r }), e => ({ e }));
 
     await new Promise(res => setTimeout(res, 1500));
@@ -239,11 +238,16 @@
     const p = r && r.purchase;
     count.style.fontWeight = "700";
     if (e) { count.textContent = "❌ " + e.message; count.style.color = "#b91c1c"; }
-    else if (p && p.st === "approved") {
+    else if (p && p.st === "approved" && Number.isFinite(Number(p.etb)) && Number(p.etb) > 0) {
       const rate = Number((get("app_cfg") && get("app_cfg").rate) || 10);
-      const convCount = (Number(p.etb) / rate).toFixed(1).replace(/\.0$/, "");
-      count.textContent = `✅ Verified & Approved! +${Number(p.etb).toFixed(2)} ETB added (${convCount} conversions at ${rate} ETB each).`;
+      const etbVal = Number(p.etb);
+      const convCount = (etbVal / rate).toFixed(1).replace(/\.0$/, "");
+      count.textContent = `✅ Verified & Approved! +${etbVal.toFixed(2)} ETB added (${convCount} conversions at ${rate} ETB each).`;
       count.style.color = "#15803d";
+    }
+    else if (p && p.st === "approved") {
+      count.textContent = "⏳ Receipt received, awaiting verified ETB amount confirmation.";
+      count.style.color = "#b45309";
     }
     else if (p && p.st === "rejected") { count.textContent = "❌ " + p.reason; count.style.color = "#b91c1c"; }
     else {
@@ -277,3 +281,5 @@
 
   window.FaydaBridge = { call, rpc, pull, use, pay, start, publish() {} };
 })();
+
+// Optional v315 Python rembg pre-cut PNG helper reference: python/cutout_portrait.py

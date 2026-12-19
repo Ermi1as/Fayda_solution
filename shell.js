@@ -1371,8 +1371,7 @@ async function rerenderAllHistoryToCurrentTemplate() {
     Q("#sl").innerHTML = `Selected: <b>${sel.size}</b>/5 (automatically placed in Rows 1 → 5 on Mirrored A4)`;
     Q("#pv").disabled = pg < 1;
     Q("#nx").disabled = (pg + 1) * rp >= H.length;
-    updateHistoryMirrorPreview();
-  }
+    }
 
   if (Q("#hb")) {
     Q("#hb").addEventListener("click", e => {
@@ -1634,7 +1633,8 @@ async function rerenderAllHistoryToCurrentTemplate() {
         try {
           if (await api("sendOtp", { fan: pf })) { step = 2; pdfUI(); return; }
         } catch (err) {
-          if (!/Unknown action/i.test(err && err.message || "")) {
+          if (/Unknown action/i.test(err && err.message || "")) { notify("FAN OTP API is not enabled on this server yet. Please use PDF or Screenshot conversion.", "err"); return; }
+          if (true) {
             notify(err.message || "Could not send OTP", "err");
             return;
           }
@@ -1655,7 +1655,8 @@ async function rerenderAllHistoryToCurrentTemplate() {
         try {
           if (await api("verifyOtp", { fan: pf, otp })) { step = 3; pdfUI(); return; }
         } catch (err) {
-          if (!/Unknown action/i.test(err && err.message || "")) {
+          if (/Unknown action/i.test(err && err.message || "")) { notify("FAN OTP API is not enabled on this server yet. Please use PDF or Screenshot conversion.", "err"); return; }
+          if (true) {
             notify(err.message || "OTP verification failed", "err");
             return;
           }
@@ -1682,7 +1683,8 @@ async function rerenderAllHistoryToCurrentTemplate() {
             return;
           }
         } catch (err) {
-          if (!/Unknown action/i.test(err && err.message || "")) {
+          if (/Unknown action/i.test(err && err.message || "")) { notify("FAN OTP API is not enabled on this server yet. Please use PDF or Screenshot conversion.", "err"); return; }
+          if (true) {
             notify(err.message || "Could not download PDF", "err");
             return;
           }
