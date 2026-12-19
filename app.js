@@ -57,11 +57,11 @@ window.faydaDrawSharpStarWatermark = function(ctx, cx, cy, outerR, opts) {
   grad.addColorStop(1, bgPalette[bgPalette.length - 1] || bgPalette[0]);
 
   const innerR = outerR * 0.382;
-  const lw = Math.max(3.1, outerR * 0.062);
+  const lw = Math.max(5.8, outerR * 0.115);
 
   ctx.save();
   // Higher visibility blend over background without shadow or separate color
-  ctx.globalAlpha = Math.max(0, Math.min(1, opacity * 0.82));
+  ctx.globalAlpha = Math.max(0, Math.min(1, Math.min(1, opacity * 2.0)));
   ctx.lineJoin = "miter";
   ctx.miterLimit = 10;
   ctx.lineCap = "round";
@@ -853,14 +853,14 @@ function stageFaydaDataToJson(fields = {}, selectedTemplateId = null) {
     ? Number(selectedTemplateId)
     : Number((window.TPL && window.TPL.id) || 1);
   const bufferObj = Object.assign({}, window.FAYDA_STAGING_JSON || {}, {
-    version: "366",
+    version: "368",
     status: "staged_for_template_mapping",
     stagedAt: new Date().toISOString(),
     targetTemplateId: tplId,
     stagedFields: Object.assign({}, (window.FAYDA_STAGING_JSON && window.FAYDA_STAGING_JSON.stagedFields) || {}, mapped)
   });
   window.FAYDA_STAGING_JSON = bufferObj;
-  try { localStorage.setItem("fayda_staged_json_v366", JSON.stringify(bufferObj)); } catch (_) {}
+  try { localStorage.setItem("fayda_staged_json_v368", JSON.stringify(bufferObj)); } catch (_) {}
   return bufferObj;
 }
 
