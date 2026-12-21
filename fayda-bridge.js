@@ -5,7 +5,7 @@
   const KEY = "sb_publishable_0hLzaZ8jfjcEuuWQO_lNPg_7tfKa9JY";
   const NET_ERR = "Cannot reach the server. Check your internet connection.";
   const SETUP_ERR = "Server is not set up yet. Run schema.sql in the Supabase SQL Editor.";
-  const POLL_MS = 6000;
+  const POLL_MS = 3000;
 
   const get = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } };
   const set = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
@@ -283,3 +283,125 @@
 })();
 
 // Optional v315 Python rembg pre-cut PNG helper reference: python/cutout_portrait.py
+
+
+/* ---------- v378: High-Flow Customer <-> Admin Bridge (Cross-Tab + Supabase Sync) ---------- */
+(function () {
+  const CH_NAME = "fayda_bridge_sync_v379";
+  const CUSTOM_TPL_KEY = "fayda_custom_templates_v378";
+  let bc = null;
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      bc = new BroadcastChannel(CH_NAME);
+      bc.onmessage = function (ev) {
+        if (!ev || !ev.data) return;
+        if (ev.data.type === "TEMPLATES_UPDATED" && Array.isArray(ev.data.templates)) {
+          try { localStorage.setItem(CUSTOM_TPL_KEY, JSON.stringify(ev.data.templates)); } catch (_) {}
+          window.dispatchEvent(new CustomEvent("fayda:templates-synced", { detail: ev.data.templates }));
+        }
+        if (ev.data.type === "CONFIG_UPDATED" && ev.data.cfg) {
+          try { localStorage.setItem("app_cfg", JSON.stringify(ev.data.cfg)); } catch (_) {}
+          window.dispatchEvent(new CustomEvent("fayda:config-synced", { detail: ev.data.cfg }));
+        }
+      };
+    }
+  } catch (_) {}
+
+  window.faydaBridgeBroadcast = function (type, payload) {
+    try {
+      if (bc) bc.postMessage(Object.assign({ type: type, ts: Date.now() }, payload || {}));
+    } catch (_) {}
+  };
+
+  window.faydaBridgeGetCustomTemplates = function () {
+    try {
+      const arr = JSON.parse(localStorage.getItem(CUSTOM_TPL_KEY) || "[]");
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  };
+
+  window.faydaBridgeSaveCustomTemplates = function (templates) {
+    const clean = Array.isArray(templates) ? templates : [];
+    try { localStorage.setItem(CUSTOM_TPL_KEY, JSON.stringify(clean)); } catch (_) {}
+    window.faydaBridgeBroadcast("TEMPLATES_UPDATED", { templates: clean });
+    window.dispatchEvent(new CustomEvent("fayda:templates-synced", { detail: clean }));
+    return clean;
+  };
+})();
+
+
+/* ---------- v379: Reliable Customer <-> Admin Bridge Fix ---------- */
+(function () {
+  const OUTBOX_KEY = "fayda_bridge_outbox_v379";
+  const CUSTOM_TPL_KEY = "fayda_custom_templates_v378";
+  const SYNC_SIGNAL_KEY = "fayda_bridge_signal_v379";
+
+  function readQueue() {
+    try {
+      const q = JSON.parse(localStorage.getItem(OUTBOX_KEY) || "[]");
+      return Array.isArray(q) ? q : [];
+    } catch (_) { return []; }
+  }
+  function writeQueue(q) {
+    try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(q.slice(-100))); } catch (_) {}
+  }
+
+  // Cross-tab fallback via localStorage 'storage' event (works even when BroadcastChannel is restricted)
+  window.addEventListener("storage", function (ev) {
+    if (!ev || ev.key !== SYNC_SIGNAL_KEY || !ev.newValue) return;
+    try {
+      const msg = JSON.parse(ev.newValue);
+      if (!msg || !msg.type) return;
+      if (msg.type === "TEMPLATES_UPDATED" && Array.isArray(msg.templates)) {
+        try { localStorage.setItem(CUSTOM_TPL_KEY, JSON.stringify(msg.templates)); } catch (_) {}
+        window.dispatchEvent(new CustomEvent("fayda:templates-synced", { detail: msg.templates }));
+      } else if (msg.type === "CONFIG_UPDATED" && msg.cfg) {
+        try { localStorage.setItem("app_cfg", JSON.stringify(msg.cfg)); } catch (_) {}
+        window.dispatchEvent(new CustomEvent("fayda:config-synced", { detail: msg.cfg }));
+      } else {
+        window.dispatchEvent(new CustomEvent("fayda:bridge-event", { detail: msg }));
+      }
+    } catch (_) {}
+  });
+
+  const prevBroadcast = window.faydaBridgeBroadcast;
+  window.faydaBridgeBroadcast = function (type, payload) {
+    const msg = Object.assign({ type: type, ts: Date.now(), nonce: Math.random().toString(36).slice(2) }, payload || {});
+    if (typeof prevBroadcast === "function") {
+      try { prevBroadcast(type, payload); } catch (_) {}
+    }
+    try {
+      localStorage.setItem(SYNC_SIGNAL_KEY, JSON.stringify(msg));
+    } catch (_) {}
+    return msg;
+  };
+
+  window.faydaBridgeEnqueue = function (action, payload) {
+    const q = readQueue();
+    q.push({ id: Date.now() + "_" + Math.random().toString(36).slice(2, 7), action: action, payload: payload || {}, ts: Date.now() });
+    writeQueue(q);
+    return q.length;
+  };
+
+  window.faydaBridgeHealth = function () {
+    const q = readQueue();
+    return {
+      version: "379",
+      online: typeof navigator !== "undefined" ? !!navigator.onLine : true,
+      queuedActions: q.length,
+      customTemplates: (typeof window.faydaBridgeGetCustomTemplates === "function") ? window.faydaBridgeGetCustomTemplates().length : 0,
+      hasBroadcastChannel: typeof BroadcastChannel !== "undefined"
+    };
+  };
+
+  window.FaydaBridge = window.FaydaBridge || {
+    version: "379",
+    broadcast: window.faydaBridgeBroadcast,
+    enqueue: window.faydaBridgeEnqueue,
+    health: window.faydaBridgeHealth,
+    getCustomTemplates: window.faydaBridgeGetCustomTemplates,
+    saveCustomTemplates: window.faydaBridgeSaveCustomTemplates
+  };
+})();
