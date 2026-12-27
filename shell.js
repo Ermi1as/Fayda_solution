@@ -564,11 +564,92 @@ let U = Lg("user"),
       return "downloaded";
     }
 
+    function _getCachedTgBot() {
+      try {
+        const raw = localStorage.getItem("fayda_tg_bot_info");
+        const j = raw ? JSON.parse(raw) : null;
+        return (j && j.botUsername) ? j : null;
+      } catch (_) { return null; }
+    }
+
+    function _applyTgBotMenuBadge(info) {
+      const btn = Q("#tg-bot-menu-btn");
+      if (!btn || !info || !info.botUsername) return;
+      const u = String(info.botUsername).replace(/^@+/, "");
+      btn.dataset.botUrl = info.botUrl || `https://t.me/${u}?start=connect`;
+      btn.textContent = `🤖 Open Bot (@${u})`;
+      btn.classList.remove("hide");
+    }
+
+    function _renderTgBotCard(cardEl, info, loading) {
+      if (!cardEl) return;
+      if (info && info.botUsername) {
+        const u = String(info.botUsername).replace(/^@+/, "");
+        const bname = info.botName ? `${info.botName} (` + `@${u})` : `@${u}`;
+        const url = info.botUrl || `https://t.me/${u}?start=connect`;
+        cardEl.innerHTML =
+          `<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:12px 13px;margin-bottom:14px">` +
+            `<div style="font-size:12px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:.03em;margin-bottom:4px">Step 1 · Open Telegram Bot (Once)</div>` +
+            `<div style="font-size:13.5px;color:#14532d;line-height:1.45;margin-bottom:9px">Open <b>${bname}</b> and tap <b>Start</b> once so files transfer automatically to your username.</div>` +
+            `<div style="display:flex;gap:8px;flex-wrap:wrap">` +
+              `<a href="${url}" target="_blank" rel="noopener noreferrer" class="btn primary" style="flex:1;text-align:center;text-decoration:none;padding:9px 12px;font-size:13.5px">▶ Open @${u}</a>` +
+              `<button type="button" class="btn o" data-copy-bot="@${u}" style="padding:9px 12px;font-size:13px">Copy @${u}</button>` +
+            `</div>` +
+          `</div>`;
+        const cpBtn = cardEl.querySelector("[data-copy-bot]");
+        if (cpBtn) {
+          cpBtn.onclick = () => {
+            const val = cpBtn.getAttribute("data-copy-bot");
+            if (navigator.clipboard) {
+              navigator.clipboard.writeText(val).then(() => notify("Copied " + val + " ✓", "ok"), () => notify("Bot username: " + val));
+            } else {
+              notify("Bot username: " + val);
+            }
+          };
+        }
+        cardEl.classList.remove("hide");
+        return;
+      }
+      if (loading) {
+        cardEl.innerHTML = `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--muted);margin-bottom:12px">Loading Telegram bot name…</div>`;
+        cardEl.classList.remove("hide");
+      } else {
+        cardEl.classList.add("hide");
+      }
+    }
+
+    function _refreshTgBotInfo(cardEl) {
+      const cached = _getCachedTgBot();
+      if (cached) {
+        _applyTgBotMenuBadge(cached);
+        if (cardEl) _renderTgBotCard(cardEl, cached, false);
+      } else if (cardEl) {
+        _renderTgBotCard(cardEl, null, true);
+      }
+      api("telegramBotInfo", {}).then(info => {
+        if (info && info.ok && info.botUsername) {
+          const clean = {
+            botName: info.botName || "",
+            botUsername: String(info.botUsername).replace(/^@+/, ""),
+            botUrl: info.botUrl || `https://t.me/${String(info.botUsername).replace(/^@+/, "")}?start=connect`
+          };
+          try { localStorage.setItem("fayda_tg_bot_info", JSON.stringify(clean)); } catch (_) {}
+          _applyTgBotMenuBadge(clean);
+          if (cardEl && document.body.contains(cardEl)) _renderTgBotCard(cardEl, clean, false);
+        } else if (cardEl && document.body.contains(cardEl) && !cached) {
+          _renderTgBotCard(cardEl, null, false);
+        }
+      }).catch(() => {
+        if (cardEl && document.body.contains(cardEl) && !cached) _renderTgBotCard(cardEl, null, false);
+      });
+    }
+
     function _renderTgStartHint(boxEl, res) {
       if (!boxEl) return;
-      const botU = (res && res.botUsername) ? String(res.botUsername).replace(/^@+/, "") : "";
+      const cached = _getCachedTgBot();
+      const botU = ((res && res.botUsername) || (cached && cached.botUsername) || "").replace(/^@+/, "");
       const botUrl = (res && res.botUrl) || (botU ? `https://t.me/${botU}?start=connect` : "");
-      const msg = (res && res.error) || (botU ? `Open @${botU} on Telegram and tap Start once, then click Send again.` : "Open the Telegram bot and tap Start once, then try again.");
+      const msg = (res && res.error) || (botU ? `Open @${botU} on Telegram and tap Start once, then tap Send again.` : "Open the Telegram bot and tap Start once, then try again.");
       boxEl.innerHTML =
         `<div style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45;margin-top:10px">` +
           `<div>${msg}</div>` +
@@ -577,31 +658,29 @@ let U = Lg("user"),
       boxEl.classList.remove("hide");
     }
 
-    function _loadTgBotHint(hintEl) {
-      if (!hintEl) return;
-      api("telegramBotInfo", {}).then(info => {
-        if (info && info.ok && info.botUsername && document.body.contains(hintEl)) {
-          const u = String(info.botUsername).replace(/^@+/, "");
-          hintEl.innerHTML = `First time? <a href="https://t.me/${u}?start=connect" target="_blank" rel="noopener noreferrer" style="color:var(--brand);font-weight:700;text-decoration:none">Tap Start on @${u}</a> once so the bot can message your username.`;
-          hintEl.classList.remove("hide");
-        }
-      }).catch(() => {});
+    if (act === "tg-bot-open") {
+      const btn = Q("#tg-bot-menu-btn");
+      const cached = _getCachedTgBot();
+      const url = (btn && btn.dataset.botUrl) || (cached && cached.botUrl) || "";
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      else notify("Telegram bot is not configured yet", "err");
+      return;
     }
 
     if (act === "tg-backup") {
       const savedUser = SET.tgUsername || SET.tgChatId || "";
       openModal("Telegram Backup", `
         <p class="d" style="margin-top:0">Back up your conversion history (${H.length} records) and balance directly to your Telegram.</p>
-        <label>Telegram Username</label>
+        <div id="tb-bot-card" class="hide"></div>
+        <label>Step 2 · Your Telegram Username</label>
         <input id="tb-id" value="${savedUser}" placeholder="@username (e.g. Ermi1as)" autocomplete="off">
-        <div id="tb-bot-hint" class="hide" style="font-size:12.5px;color:var(--muted);margin-top:6px"></div>
         <div id="tb-start-box" class="hide"></div>
         <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
           <button class="btn primary" id="tb-send" type="button" style="flex:1">Send to Telegram</button>
           <button class="btn o" id="tb-dl" type="button">Download JSON</button>
         </div>
       `);
-      _loadTgBotHint(Q("#tb-bot-hint"));
+      _refreshTgBotInfo(Q("#tb-bot-card"));
       const makeBackupBlob = () => new Blob([JSON.stringify({ user: { email: U && U.email, name: U && U.name }, bal: B, hist: H, purch: P, tpl: TID }, null, 2)], { type: "application/json" });
       Q("#tb-dl").onclick = () => {
         dlBlob(makeBackupBlob(), "fayda_backup_" + Date.now() + ".json");
@@ -651,13 +730,13 @@ let U = Lg("user"),
       const savedUser = SET.tgUsername || SET.tgChatId || "";
       openModal("Transfer to Telegram", `
         <p class="d" style="margin-top:0">${latest ? `Latest ID ready: <b>${latest.fcn}</b> (${latest.file})` : "No converted IDs in history yet."}</p>
-        <label>Telegram Username</label>
+        <div id="tt-bot-card" class="hide"></div>
+        <label>Step 2 · Recipient Telegram Username</label>
         <input id="tt-id" value="${savedUser}" placeholder="@username (e.g. Ermi1as)" autocomplete="off">
-        <div id="tt-bot-hint" class="hide" style="font-size:12.5px;color:var(--muted);margin-top:6px"></div>
         <div id="tt-start-box" class="hide"></div>
         <button class="btn primary" id="tt-go" type="button" style="width:100%;margin-top:14px" ${latest ? "" : "disabled"}>Transfer Latest ID</button>
       `);
-      _loadTgBotHint(Q("#tt-bot-hint"));
+      _refreshTgBotInfo(Q("#tt-bot-card"));
       Q("#tt-go").onclick = async () => {
         if (!latest || !latest.img) return notify("No converted ID image available", "err");
         const username = Q("#tt-id").value.trim();
@@ -693,6 +772,38 @@ let U = Lg("user"),
       };
     }
   };
+
+  /* Preload Telegram Bot username on startup so the website menu shows @BotUsername immediately */
+  (function preloadTgBot() {
+    try {
+      const raw = localStorage.getItem("fayda_tg_bot_info");
+      const c = raw ? JSON.parse(raw) : null;
+      const btn = Q("#tg-bot-menu-btn");
+      if (btn && c && c.botUsername) {
+        const u = String(c.botUsername).replace(/^@+/, "");
+        btn.dataset.botUrl = c.botUrl || `https://t.me/${u}?start=connect`;
+        btn.textContent = `🤖 Open Bot (@${u})`;
+        btn.classList.remove("hide");
+      }
+    } catch (_) {}
+    setTimeout(() => {
+      if (window.FaydaBridge && typeof window.FaydaBridge.call === "function") {
+        window.FaydaBridge.call("telegramBotInfo", {}).then(info => {
+          if (info && info.ok && info.botUsername) {
+            const u = String(info.botUsername).replace(/^@+/, "");
+            const clean = { botName: info.botName || "", botUsername: u, botUrl: info.botUrl || `https://t.me/${u}?start=connect` };
+            try { localStorage.setItem("fayda_tg_bot_info", JSON.stringify(clean)); } catch (_) {}
+            const btn = Q("#tg-bot-menu-btn");
+            if (btn) {
+              btn.dataset.botUrl = clean.botUrl;
+              btn.textContent = `🤖 Open Bot (@${u})`;
+              btn.classList.remove("hide");
+            }
+          }
+        }).catch(() => {});
+      }
+    }, 600);
+  })();
 
   /* routing */
   function route() {
