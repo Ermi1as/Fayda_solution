@@ -352,6 +352,13 @@
     "Save": { am: "አስቀምጥ", om: "Olkaa'i", ti: "ዓቅብ", so: "Kaydi", aa: "Daaqis" },
     "Cancel": { am: "ሰርዝ", om: "Haqi", ti: "ሰርዝ", so: "Jooji", aa: "Bayis" },
     "Send": { am: "ላክ", om: "Ergi", ti: "ስደድ", so: "Dir", aa: "Rub" },
+    "Telegram Backup": { am: "የቴሌግራም ምትኬ", om: "Kuusaa Telegram", ti: "ቴሌግራም ምሕላው", so: "Kaydka Telegram", aa: "Telegram Daaqis" },
+    "Transfer to Telegram": { am: "ወደ ቴሌግራም ላክ", om: "Gara Telegram Ergi", ti: "ናብ ቴሌግራም ስደድ", so: "U Dir Telegram", aa: "Telegramal Rub" },
+    "Telegram Username": { am: "የቴሌግራም የተጠቃሚ ስም (Username)", om: "Maqaa Fayyadamaa Telegram", ti: "ስም ተጠቃሚ ቴሌግራም", so: "Magaca Isticmaalaha Telegram", aa: "Telegram Migaq" },
+    "@username (e.g. Ermi1as)": { am: "@username (ምሳሌ፡ Ermi1as)", om: "@username (fkn. Ermi1as)", ti: "@username (ንኣብነት፡ Ermi1as)", so: "@username (tusaale Ermi1as)", aa: "@username (fkn. Ermi1as)" },
+    "Send to Telegram": { am: "ወደ ቴሌግራም ላክ", om: "Gara Telegram Ergi", ti: "ናብ ቴሌግራም ስደድ", so: "U Dir Telegram", aa: "Telegramal Rub" },
+    "Transfer Latest ID": { am: "የመጨረሻውን ካርድ ላክ", om: "Kaardii Dhihoo Ergi", ti: "ናይ መወዳእታ ካርድ ስደድ", so: "Dir Kaarkii Ugu Dambeeyay", aa: "Ellecaboh Kaardi Rub" },
+    "Download JSON": { am: "JSON አውርድ", om: "JSON Buusi", ti: "JSON ኣውርድ", so: "Soo Deji JSON", aa: "JSON Oobis" },
     "Clear": { am: "አጽዳ", om: "Qulqulleessi", ti: "ኣጽሪ", so: "Nadiifi", aa: "Dug" },
     "+ Add More": { am: "+ ተጨማሪ ጨምር", om: "+ Dabalata Dabali", ti: "+ ተወሳኺ ወስኽ", so: "+ Ku Dar Kale", aa: "+ Osos" },
     "Lost FAN or FIN — Recover by Name & Phone": {

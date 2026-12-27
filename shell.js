@@ -564,34 +564,81 @@ let U = Lg("user"),
       return "downloaded";
     }
 
+    function _renderTgStartHint(boxEl, res) {
+      if (!boxEl) return;
+      const botU = (res && res.botUsername) ? String(res.botUsername).replace(/^@+/, "") : "";
+      const botUrl = (res && res.botUrl) || (botU ? `https://t.me/${botU}?start=connect` : "");
+      const msg = (res && res.error) || (botU ? `Open @${botU} on Telegram and tap Start once, then click Send again.` : "Open the Telegram bot and tap Start once, then try again.");
+      boxEl.innerHTML =
+        `<div style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45;margin-top:10px">` +
+          `<div>${msg}</div>` +
+          (botUrl ? `<a href="${botUrl}" target="_blank" rel="noopener noreferrer" class="btn primary" style="display:block;text-align:center;margin-top:8px;text-decoration:none">▶ Open @${botU} &amp; Tap Start</a>` : "") +
+        `</div>`;
+      boxEl.classList.remove("hide");
+    }
+
+    function _loadTgBotHint(hintEl) {
+      if (!hintEl) return;
+      api("telegramBotInfo", {}).then(info => {
+        if (info && info.ok && info.botUsername && document.body.contains(hintEl)) {
+          const u = String(info.botUsername).replace(/^@+/, "");
+          hintEl.innerHTML = `First time? <a href="https://t.me/${u}?start=connect" target="_blank" rel="noopener noreferrer" style="color:var(--brand);font-weight:700;text-decoration:none">Tap Start on @${u}</a> once so the bot can message your username.`;
+          hintEl.classList.remove("hide");
+        }
+      }).catch(() => {});
+    }
+
     if (act === "tg-backup") {
+      const savedUser = SET.tgUsername || SET.tgChatId || "";
       openModal("Telegram Backup", `
-        <p class="d" style="margin-top:0">Back up your conversion history (${H.length} records) and balance to Telegram or download JSON.</p>
-        <label>Telegram Numeric Chat ID (optional for direct mobile share)</label>
-        <input id="tb-id" value="${SET.tgChatId || ""}" placeholder="e.g. 5123456789 (from @userinfobot)">
+        <p class="d" style="margin-top:0">Back up your conversion history (${H.length} records) and balance directly to your Telegram.</p>
+        <label>Telegram Username</label>
+        <input id="tb-id" value="${savedUser}" placeholder="@username (e.g. Ermi1as)" autocomplete="off">
+        <div id="tb-bot-hint" class="hide" style="font-size:12.5px;color:var(--muted);margin-top:6px"></div>
+        <div id="tb-start-box" class="hide"></div>
         <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
           <button class="btn primary" id="tb-send" type="button" style="flex:1">Send to Telegram</button>
           <button class="btn o" id="tb-dl" type="button">Download JSON</button>
         </div>
       `);
+      _loadTgBotHint(Q("#tb-bot-hint"));
       const makeBackupBlob = () => new Blob([JSON.stringify({ user: { email: U && U.email, name: U && U.name }, bal: B, hist: H, purch: P, tpl: TID }, null, 2)], { type: "application/json" });
       Q("#tb-dl").onclick = () => {
         dlBlob(makeBackupBlob(), "fayda_backup_" + Date.now() + ".json");
         notify("Backup downloaded ✓", "ok");
       };
       Q("#tb-send").onclick = async () => {
-        const chatId = Q("#tb-id").value.trim();
-        if (chatId) { SET.tgChatId = chatId; Sv("settings", SET); }
+        const username = Q("#tb-id").value.trim();
+        if (!username) return notify("Enter your Telegram username", "err");
+        SET.tgUsername = username;
+        SET.tgChatId = username;
+        Sv("settings", SET);
+        const startBox = Q("#tb-start-box");
+        if (startBox) startBox.classList.add("hide");
         const btn = Q("#tb-send");
         if (btn) { btn.disabled = true; btn.textContent = "Sending…"; }
         try {
-          if (chatId && /^-?\d{5,20}$/.test(chatId)) {
-            const r = await api("telegramBackup", { chatId, count: H.length, bal: B, backup: { email: U && U.email, bal: B, histCount: H.length, exportedAt: new Date().toISOString() } });
-            if (r && r.ok) { notify("Backup sent to Telegram ✓", "ok"); closeModal(); return; }
+          const r = await api("telegramBackup", {
+            username,
+            chatId: username,
+            count: H.length,
+            bal: B,
+            backup: { email: U && U.email, bal: B, histCount: H.length, hist: H.map(x => ({ fcn: x.fcn, file: x.file, t: x.t })), exportedAt: new Date().toISOString() }
+          });
+          if (r && r.ok) {
+            notify(`Backup sent to ${r.sentTo || username} ✓`, "ok");
+            closeModal();
+            return;
           }
-          const st = await _shareFileToTelegramFallback(makeBackupBlob(), "fayda_backup_" + Date.now() + ".json", "Fayda Backup");
-          if (st === "shared") { notify("Shared to Telegram ✓", "ok"); closeModal(); }
-          else if (st === "downloaded") { notify("Backup downloaded — share it in Telegram ✓", "ok"); closeModal(); }
+          if (r && r.needsStart) {
+            _renderTgStartHint(startBox, r);
+            return;
+          }
+          if (r && r.fallbackShare) {
+            const st = await _shareFileToTelegramFallback(makeBackupBlob(), "fayda_backup_" + Date.now() + ".json", "Fayda Backup");
+            if (st === "shared") { notify("Shared to Telegram ✓", "ok"); closeModal(); }
+            else if (st === "downloaded") { notify("Backup downloaded — share it in Telegram ✓", "ok"); closeModal(); }
+          }
         } finally {
           if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = "Send to Telegram"; }
         }
@@ -601,28 +648,45 @@ let U = Lg("user"),
 
     if (act === "tg-transfer") {
       const latest = H[0];
+      const savedUser = SET.tgUsername || SET.tgChatId || "";
       openModal("Transfer to Telegram", `
         <p class="d" style="margin-top:0">${latest ? `Latest ID ready: <b>${latest.fcn}</b> (${latest.file})` : "No converted IDs in history yet."}</p>
-        <label>Destination Numeric Chat ID (optional for direct mobile share)</label>
-        <input id="tt-id" value="${SET.tgChatId || ""}" placeholder="e.g. 5123456789 (from @userinfobot)">
+        <label>Telegram Username</label>
+        <input id="tt-id" value="${savedUser}" placeholder="@username (e.g. Ermi1as)" autocomplete="off">
+        <div id="tt-bot-hint" class="hide" style="font-size:12.5px;color:var(--muted);margin-top:6px"></div>
+        <div id="tt-start-box" class="hide"></div>
         <button class="btn primary" id="tt-go" type="button" style="width:100%;margin-top:14px" ${latest ? "" : "disabled"}>Transfer Latest ID</button>
       `);
+      _loadTgBotHint(Q("#tt-bot-hint"));
       Q("#tt-go").onclick = async () => {
         if (!latest || !latest.img) return notify("No converted ID image available", "err");
-        const chatId = Q("#tt-id").value.trim();
-        if (chatId) { SET.tgChatId = chatId; Sv("settings", SET); }
+        const username = Q("#tt-id").value.trim();
+        if (!username) return notify("Enter a Telegram username", "err");
+        SET.tgUsername = username;
+        SET.tgChatId = username;
+        Sv("settings", SET);
+        const startBox = Q("#tt-start-box");
+        if (startBox) startBox.classList.add("hide");
         const btn = Q("#tt-go");
         if (btn) { btn.disabled = true; btn.textContent = "Transferring…"; }
         try {
-          if (chatId && /^-?\d{5,20}$/.test(chatId)) {
-            const r = await api("transferTelegram", { chatId, file: latest.file, fcn: latest.fcn, img: latest.img });
-            if (r && r.ok) { notify("Transferred to Telegram ✓", "ok"); closeModal(); return; }
+          const r = await api("transferTelegram", { username, chatId: username, file: latest.file, fcn: latest.fcn, img: latest.img });
+          if (r && r.ok) {
+            notify(`Transferred to ${r.sentTo || username} ✓`, "ok");
+            closeModal();
+            return;
           }
-          const resp = await fetch(latest.img);
-          const blob = await resp.blob();
-          const st = await _shareFileToTelegramFallback(blob, (latest.file || "fayda_id") + ".jpg", "Fayda ID Card");
-          if (st === "shared") { notify("Shared to Telegram ✓", "ok"); closeModal(); }
-          else if (st === "downloaded") { notify("Card downloaded — share it in Telegram ✓", "ok"); closeModal(); }
+          if (r && r.needsStart) {
+            _renderTgStartHint(startBox, r);
+            return;
+          }
+          if (r && r.fallbackShare) {
+            const resp = await fetch(latest.img);
+            const blob = await resp.blob();
+            const st = await _shareFileToTelegramFallback(blob, (latest.file || "fayda_id") + ".jpg", "Fayda ID Card");
+            if (st === "shared") { notify("Shared to Telegram ✓", "ok"); closeModal(); }
+            else if (st === "downloaded") { notify("Card downloaded — share it in Telegram ✓", "ok"); closeModal(); }
+          }
         } finally {
           if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = "Transfer Latest ID"; }
         }
