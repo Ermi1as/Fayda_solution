@@ -800,14 +800,14 @@ function stageFaydaDataToJson(fields = {}, selectedTemplateId = null) {
     ? Number(selectedTemplateId)
     : Number((window.TPL && window.TPL.id) || 1);
   const bufferObj = Object.assign({}, window.FAYDA_STAGING_JSON || {}, {
-    version: "458",
+    version: "459",
     status: "staged_for_template_mapping",
     stagedAt: new Date().toISOString(),
     targetTemplateId: tplId,
     stagedFields: Object.assign({}, (window.FAYDA_STAGING_JSON && window.FAYDA_STAGING_JSON.stagedFields) || {}, mapped)
   });
   window.FAYDA_STAGING_JSON = bufferObj;
-  try { localStorage.setItem("fayda_staged_json_v458", JSON.stringify(bufferObj)); } catch (_) {}
+  try { localStorage.setItem("fayda_staged_json_v459", JSON.stringify(bufferObj)); } catch (_) {}
   return bufferObj;
 }
 
@@ -1751,70 +1751,279 @@ async function extractFastPDF(file) {
   const vp1 = page.getViewport({ scale: 1 });
   const PW = vp1.width, PH = vp1.height;
 
-  /* 1. Exact baseline-aware Unicode text extraction grouped by PDF cell lines (~25ms) */
+  /* 1. Exact paint-order & occlusion-aware Unicode text extraction (v459)
+     Removes hidden dummy template text covered by white rectangles (e.g. Abebe Kebede Tesfaye,
+     0000111122223333, Addis Ababa, Bole, 01) so overlaid API PDFs never duplicate fields. */
   const tc = await page.getTextContent();
-  const items = tc.items
-    .filter(it => it.str && it.str.trim())
-    .map(it => ({ t: it.str.trim(), x: it.transform[4] / PW, y: 1 - it.transform[5] / PH }));
+  const rawItems = tc.items
+    .map((it, idx) => {
+      const s = (it && it.str) ? it.str.trim() : "";
+      if (!s) return null;
+      const tr = it.transform || [9, 0, 0, 9, 0, 0];
+      const fs = Math.max(5, Math.hypot(tr[0] || 0, tr[1] || 0) || Math.abs(tr[3] || 9) || 9);
+      const x = (tr[4] || 0) / PW;
+      const y = 1 - (tr[5] || 0) / PH;
+      const w = Math.max((it.width || 0) / PW, (s.length * fs * 0.42) / PW);
+      return { t: s, x, x1: x + w, y, w, font: it.fontName || "", order: idx };
+    })
+    .filter(Boolean);
 
-  const cellLines = (x0, x1, y0, y1, skipRe) => {
+  // Layer 1: Detect white/opaque eraser rectangles via PDF operator list so covered-up template text is dropped
+  let _pdfHadWhiteCoverRects = false;
+  const _coverRects = [];
+  try {
+    if (typeof page.getOperatorList === "function" && pdfjsLib && pdfjsLib.OPS) {
+      const OPS = pdfjsLib.OPS;
+      const opList = await page.getOperatorList();
+      const fnArr = opList.fnArray || [];
+      const argsArr = opList.argsArray || [];
+      const mulMat = (m1, m2) => [
+        m1[0] * m2[0] + m1[2] * m2[1],
+        m1[1] * m2[0] + m1[3] * m2[1],
+        m1[0] * m2[2] + m1[2] * m2[3],
+        m1[1] * m2[2] + m1[3] * m2[3],
+        m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+        m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+      ];
+      const ptMat = (m, px, py) => [m[0] * px + m[2] * py + m[4], m[1] * px + m[3] * py + m[5]];
+      const isWhiteCol = (a) => {
+        if (!a || !a.length) return false;
+        if (typeof a[0] === "string") {
+          const h = a[0].trim().toLowerCase();
+          if (h === "#fff" || h === "#ffffff" || h === "#fefefe" || h === "#fdfdfd" || h === "#fcfcfc" || h === "#fafafa" || h === "#f8f8f8" || h === "#f5f5f5") return true;
+          const m = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(h);
+          if (m) return (+m[1] >= 230 && +m[2] >= 230 && +m[3] >= 230);
+          return false;
+        }
+        if (a.length === 1 && typeof a[0] === "number") return a[0] >= 0.90 || a[0] >= 230;
+        if (a.length >= 3 && typeof a[0] === "number") {
+          const maxV = Math.max(a[0], a[1], a[2]);
+          const thr = maxV <= 1.01 ? 0.90 : 230;
+          return a[0] >= thr && a[1] >= thr && a[2] >= thr;
+        }
+        return false;
+      };
+      let ctm = [1, 0, 0, 1, 0, 0];
+      const ctmStack = [];
+      let fillWhite = false;
+      let pendingRects = [];
+      for (let i = 0; i < fnArr.length; i++) {
+        const fn = fnArr[i], a = argsArr[i];
+        if (fn === OPS.save) ctmStack.push(ctm.slice());
+        else if (fn === OPS.restore) ctm = ctmStack.pop() || [1, 0, 0, 1, 0, 0];
+        else if (fn === OPS.transform && a && a.length >= 6) ctm = mulMat(ctm, a);
+        else if (fn === OPS.setFillRGBColor || fn === OPS.setFillGray) fillWhite = isWhiteCol(a);
+        else if (fn === OPS.setFillCMYKColor && a && a.length >= 4) fillWhite = (a[0] <= 0.06 && a[1] <= 0.06 && a[2] <= 0.06 && a[3] <= 0.06);
+        else if (fn === OPS.rectangle && a && a.length >= 4) {
+          pendingRects.push([a[0], a[1], a[2], a[3]]);
+        } else if (fn === OPS.constructPath && a && Array.isArray(a[0]) && Array.isArray(a[1])) {
+          const ops = a[0], pts = a[1];
+          let pi = 0;
+          for (let k = 0; k < ops.length; k++) {
+            const subOp = ops[k];
+            if (subOp === OPS.moveTo || subOp === OPS.lineTo) pi += 2;
+            else if (subOp === OPS.curveTo) pi += 6;
+            else if (subOp === OPS.curveTo2 || subOp === OPS.curveTo3) pi += 4;
+            else if (subOp === OPS.rectangle) {
+              pendingRects.push([pts[pi], pts[pi + 1], pts[pi + 2], pts[pi + 3]]);
+              pi += 4;
+            }
+          }
+        } else if (fn === OPS.fill || fn === OPS.eoFill || fn === OPS.fillStroke || fn === OPS.eoFillStroke) {
+          if (fillWhite && pendingRects.length) {
+            for (const [rx, ry, rw, rh] of pendingRects) {
+              const c1 = ptMat(ctm, rx, ry), c2 = ptMat(ctm, rx + rw, ry), c3 = ptMat(ctm, rx, ry + rh), c4 = ptMat(ctm, rx + rw, ry + rh);
+              const xs = [c1[0], c2[0], c3[0], c4[0]].map(v => v / PW);
+              const ys = [c1[1], c2[1], c3[1], c4[1]].map(v => 1 - v / PH);
+              const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+              const nw = x1 - x0, nh = y1 - y0;
+              // Field eraser rectangle (neither tiny glyph box nor full page canvas)
+              if (nw > 0.025 && nw < 0.72 && nh > 0.006 && nh < 0.35 && y0 > 0.18 && y1 < 0.65) {
+                _coverRects.push({ x0, y0, x1, y1, opIdx: i });
+              }
+            }
+          }
+          pendingRects = [];
+        } else if (fn === OPS.stroke || fn === OPS.closeStroke || fn === OPS.endPath || fn === OPS.clip || fn === OPS.eoClip) {
+          pendingRects = [];
+        }
+      }
+      if (_coverRects.length > 0) _pdfHadWhiteCoverRects = true;
+    }
+  } catch (_) {}
+
+  // Drop occluded older-layer items inside any white cover rectangle when newer-layer items exist in that same rectangle
+  const occludedOrders = new Set();
+  if (_coverRects.length > 0) {
+    for (const r of _coverRects) {
+      const inside = rawItems.filter(it =>
+        it.x >= r.x0 - 0.012 && it.x <= r.x1 + 0.012 &&
+        it.y >= r.y0 - 0.012 && it.y <= r.y1 + 0.012
+      );
+      if (inside.length < 2) continue;
+      const maxOrd = Math.max(...inside.map(i => i.order));
+      const minOrd = Math.min(...inside.map(i => i.order));
+      if (maxOrd - minOrd >= 6) {
+        // Keep only the top paint-order cluster inside this white eraser rect
+        const sortedOrd = [...inside].sort((a, b) => a.order - b.order);
+        let splitIdx = -1;
+        let maxGap = 0;
+        for (let k = 1; k < sortedOrd.length; k++) {
+          const g = sortedOrd[k].order - sortedOrd[k - 1].order;
+          if (g > maxGap) { maxGap = g; splitIdx = k; }
+        }
+        if (maxGap >= 5 && splitIdx > 0) {
+          for (let k = 0; k < splitIdx; k++) occludedOrders.add(sortedOrd[k].order);
+        }
+      }
+    }
+  }
+
+  const items = rawItems.filter(it => !occludedOrders.has(it.order));
+  let _pdfHadLayerOverlap = occludedOrders.size > 0;
+
+  // Layer 2: Paint-order & horizontal-overlap-aware cell line extractor
+  const cellLineObjs = (x0, x1, y0, y1, skipRe) => {
     const sub = items
-      .filter(i => i.x >= x0 && i.x <= x1 && i.y >= y0 && i.y <= y1)
+      .filter(i => i.x >= x0 && i.x <= x1 && i.y >= y0 && i.y <= y1 && (!skipRe || !skipRe.test(i.t)))
       .sort((a, b) => a.y - b.y || a.x - b.x);
     const lines = [];
     for (const it of sub) {
       const last = lines[lines.length - 1];
-      if (last && Math.abs(it.y - last.y) < 0.008) last.items.push(it);
+      if (last && Math.abs(it.y - last.y) < 0.0085) last.items.push(it);
       else lines.push({ y: it.y, items: [it] });
     }
     const out = [];
     for (const ln of lines) {
-      const txt = ln.items.sort((a, b) => a.x - b.x).map(i => i.t).join(" ").replace(/\s+/g, " ").trim();
-      const cTxt = cleanFieldVal(txt); if (cTxt && (!skipRe || !skipRe.test(cTxt)) && !out.includes(cTxt)) out.push(cTxt);
+      let row = ln.items.slice();
+      if (row.length > 1) {
+        // Detect if two items on this same visual line horizontally overlap (indicating overlaid text on top of hidden template text)
+        let hasOverlap = false;
+        for (let a = 0; a < row.length && !hasOverlap; a++) {
+          for (let b = a + 1; b < row.length; b++) {
+            const ovX = Math.min(row[a].x1, row[b].x1) - Math.max(row[a].x, row[b].x);
+            if (ovX > 0.003 || Math.abs(row[a].x - row[b].x) < 0.012) {
+              hasOverlap = true;
+              break;
+            }
+          }
+        }
+        if (hasOverlap) {
+          _pdfHadLayerOverlap = true;
+          // If there is a clear paint-order gap between hidden template layer and visible top overlay, keep ONLY top layer!
+          const byOrd = row.slice().sort((a, b) => a.order - b.order);
+          let bestGap = 0, splitAt = -1;
+          for (let k = 1; k < byOrd.length; k++) {
+            const g = byOrd[k].order - byOrd[k - 1].order;
+            if (g > bestGap) { bestGap = g; splitAt = k; }
+          }
+          if (bestGap >= 4 && splitAt > 0) {
+            row = byOrd.slice(splitAt);
+          } else {
+            // Pairwise overlap suppression: always keep higher paint-order item (painted on top)
+            const desc = row.slice().sort((a, b) => b.order - a.order);
+            const kept = [];
+            for (const cand of desc) {
+              const covered = kept.some(k =>
+                (Math.min(k.x1, cand.x1) - Math.max(k.x, cand.x) > 0.003) ||
+                Math.abs(k.x - cand.x) < 0.012
+              );
+              if (!covered) kept.push(cand);
+            }
+            row = kept;
+          }
+        }
+      }
+      const maxOrder = Math.max(...row.map(i => i.order));
+      const txt = row.sort((a, b) => a.x - b.x).map(i => i.t).join(" ").replace(/\s+/g, " ").trim();
+      const cTxt = cleanFieldVal(txt);
+      if (cTxt && (!skipRe || !skipRe.test(cTxt))) {
+        out.push({ t: cTxt, y: ln.y, maxOrder });
+      }
     }
     return out;
   };
 
-  const nameLn = cellLines(0.25, 0.66, 0.245, 0.300, /ሙሉ\s*ስም|First|Middle|Surname|০৮৯৯৭০/i);
-  const fanLn  = cellLines(0.10, 0.29, 0.260, 0.300, /FCN/i);
-  const dobLn  = cellLines(0.08, 0.33, 0.325, 0.368, /ትውልድ|Date\s*of\s*Birth|Birth|৭৮৯৫/i);
-  const regLn  = cellLines(0.32, 0.66, 0.328, 0.368, /^(?:ክልል|Region|HAA)(?:\s*[\/|:-]\s*(?:ክልል|Region|HAA))*$/i);
-  const sexLn  = cellLines(0.08, 0.33, 0.364, 0.408, /ፆታ|SEX/i);
-  const zonLn  = cellLines(0.32, 0.66, 0.367, 0.408, /^(?:ክፍለ\s*ከተማ|ዞን|Subcity|zone)(?:\s*[\/|:-]\s*(?:ክፍለ\s*ከተማ|ዞን|Subcity|zone))*$/i);
-  const natLn  = cellLines(0.08, 0.33, 0.405, 0.448, /ዜግነት|Nationality/i);
-  const worLn  = cellLines(0.32, 0.66, 0.407, 0.448, /^(?:ወረዳ|Woreda)(?:\s*[\/|:-]\s*(?:ወረዳ|Woreda))*$/i);
-  const phLn   = cellLines(0.08, 0.33, 0.444, 0.482, /ስልክ|Phone/i);
+  // Pick visible top-layer value when a single-value cell has both a hidden template line and an overlaid real line
+  const pickBestLine = (objs, pred) => {
+    const matches = objs.filter(o => pred(o.t));
+    if (!matches.length) return "";
+    if (matches.length === 1) return matches[0].t;
+    const byOrd = matches.slice().sort((a, b) => a.maxOrder - b.maxOrder);
+    const gap = byOrd[byOrd.length - 1].maxOrder - byOrd[0].maxOrder;
+    if (gap >= 6) return byOrd[byOrd.length - 1].t;
+    return matches[0].t;
+  };
 
-  const pickAm = arr => arr.find(s => /[\u1200-\u137F]/.test(s)) || "";
-  const pickEn = arr => arr.find(s => /[A-Za-z]/.test(s) && !/^(?:Date\s*of\s*Birth|Subcity|Nationality|Woreda|Phone|Region|SEX)[\s\/|:-]*$/i.test(s)) || "";
-  const dateTokens = dobLn.join(" ").match(/\d{2,4}[\/.-]\d{1,2}[\/.-]\d{2,4}/g) || [];
+  const nameObjs = cellLineObjs(0.25, 0.61, 0.245, 0.300, /ሙሉ\s*ስም|First|Middle|Surname|০৮৯৯৭০/i);
+  const fanObjs  = cellLineObjs(0.10, 0.29, 0.260, 0.300, /FCN/i);
+  const dobObjs  = cellLineObjs(0.08, 0.33, 0.325, 0.368, /ትውልድ|Date\s*of\s*Birth|Birth|৭৮৯৫/i);
+  const regObjs  = cellLineObjs(0.32, 0.61, 0.328, 0.368, /^(?:ክልል|Region|HAA)(?:\s*[\/|:-]\s*(?:ክልል|Region|HAA))*$/i);
+  const sexObjs  = cellLineObjs(0.08, 0.33, 0.364, 0.408, /ፆታ|SEX/i);
+  const zonObjs  = cellLineObjs(0.32, 0.61, 0.367, 0.408, /^(?:ክፍለ\s*ከተማ|ዞን|Subcity|zone)(?:\s*[\/|:-]\s*(?:ክፍለ\s*ከተማ|ዞን|Subcity|zone))*$/i);
+  const natObjs  = cellLineObjs(0.08, 0.33, 0.405, 0.448, /ዜግነት|Nationality/i);
+  const worObjs  = cellLineObjs(0.32, 0.61, 0.407, 0.448, /^(?:ወረዳ|Woreda)(?:\s*[\/|:-]\s*(?:ወረዳ|Woreda))*$/i);
+  const phObjs   = cellLineObjs(0.08, 0.33, 0.444, 0.482, /ስልክ|Phone/i);
+
+  const isAmVal = s => /[\u1200-\u137F]/.test(s);
+  const isEnVal = s => /[A-Za-z]/.test(s) && !/^(?:Date\s*of\s*Birth|Subcity|Nationality|Woreda|Phone|Region|SEX)[\s\/|:-]*$/i.test(s);
+
+  // Extract latest-painted valid 16-digit FAN (never concatenate two 16-digit FANs into 32 digits!)
+  const extractBestFan = (objs) => {
+    const ordered = objs.slice().sort((a, b) => b.maxOrder - a.maxOrder);
+    for (const o of ordered) {
+      const compact = o.t.replace(/(\d)[ \t-]+(?=\d)/g, "$1");
+      const ms = compact.match(/\d{16}/g) || [];
+      const real = ms.find(d => d !== "0000111122223333" && !/^0{16}$/.test(d));
+      if (real) return real;
+    }
+    const joined = ordered.map(o => o.t).join(" ").replace(/(\d)[ \t-]+(?=\d)/g, "$1");
+    const all16 = joined.match(/\d{16}/g) || [];
+    return all16.find(d => d !== "0000111122223333" && !/^0{16}$/.test(d)) || all16[0] || "";
+  };
+
+  // Prefer top-painted DOB & Phone when multiple layers exist
+  const dobTopObjs = (() => {
+    if (dobObjs.length <= 2) return dobObjs;
+    const byOrd = dobObjs.slice().sort((a, b) => a.maxOrder - b.maxOrder);
+    let bestG = 0, sp = -1;
+    for (let k = 1; k < byOrd.length; k++) {
+      const g = byOrd[k].maxOrder - byOrd[k - 1].maxOrder;
+      if (g > bestG) { bestG = g; sp = k; }
+    }
+    return (bestG >= 6 && sp > 0) ? byOrd.slice(sp) : dobObjs;
+  })();
+  const dateTokens = dobTopObjs.map(o => o.t).join(" ").match(/\d{2,4}[\/.-]\d{1,2}[\/.-]\d{2,4}/g) || [];
   const ecDob = dateTokens.find(d => /^\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4}$/.test(d)) || dateTokens[0] || "";
   const gcDob = dateTokens.find(d => d !== ecDob && /^\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}$/.test(d)) || dateTokens[1] || "";
 
+  const sexTopTxt = pickBestLine(sexObjs, isEnVal) + " " + pickBestLine(sexObjs, isAmVal);
+  const phTopTxt = phObjs.slice().sort((a, b) => b.maxOrder - a.maxOrder).map(o => o.t).join(" ");
+
   const f = {
-    full_name_am: pickAm(nameLn) || nameLn[0] || "",
-    full_name_en: pickEn(nameLn) || nameLn[1] || "",
-    fan_number: fanLn.join("").replace(/\D/g, ""),
+    full_name_am: pickBestLine(nameObjs, isAmVal) || (nameObjs[0] ? nameObjs[0].t : ""),
+    full_name_en: pickBestLine(nameObjs, isEnVal) || (nameObjs[1] ? nameObjs[1].t : ""),
+    fan_number: extractBestFan(fanObjs),
     date_of_birth_eth: ecDob.replace(/[.-]/g, "/"),
     date_of_birth: fmtGC(gcDob),
-    region_am: pickAm(regLn) || "",
-    region: pickEn(regLn) || "",
-    sex_am: pickAm(sexLn) || "",
-    sex: /female|ሴት/i.test(sexLn.join(" ")) ? "Female" : "Male",
-    nationality: pickEn(natLn) || "Ethiopian",
-    zone_am: pickAm(zonLn) || "",
-    zone: pickEn(zonLn) || "",
-    woreda_am: pickAm(worLn) || "",
-    woreda: pickEn(worLn) || "",
-    phone_number: (phLn.join(" ").match(/(?:\+?251|0)[79]\d{8}/) || [""])[0]
+    region_am: pickBestLine(regObjs, isAmVal) || "",
+    region: pickBestLine(regObjs, isEnVal) || "",
+    sex_am: /female|ሴት/i.test(sexTopTxt) ? "ሴት" : "ወንድ",
+    sex: /female|ሴት/i.test(sexTopTxt) ? "Female" : "Male",
+    nationality: pickBestLine(natObjs, isEnVal) || "Ethiopian",
+    zone_am: pickBestLine(zonObjs, isAmVal) || "",
+    zone: pickBestLine(zonObjs, isEnVal) || "",
+    woreda_am: pickBestLine(worObjs, isAmVal) || "",
+    woreda: pickBestLine(worObjs, isEnVal) || "",
+    phone_number: (phTopTxt.match(/(?:\+?251|0)[79]\d{8}/) || [""])[0]
   };
-  if (!f.sex_am) f.sex_am = f.sex === "Female" ? "ሴት" : "ወንድ";
 
-  /* Regex fallbacks over full PDF text layer */
+  /* Regex fallbacks over visible PDF text layer */
   const fullTxt = items.map(i => i.t).join("\n");
-  if (!f.fan_number || f.fan_number.length < 16) {
-    const m = fullTxt.replace(/(\d)[ -](?=\d)/g, "$1").match(/\b\d{16}\b/);
-    if (m) f.fan_number = m[0];
+  if (!f.fan_number || f.fan_number.length !== 16) {
+    const allFans = fullTxt.replace(/(\d)[ -](?=\d)/g, "$1").match(/\b\d{16}\b/g) || [];
+    const realFan = allFans.slice().reverse().find(d => d !== "0000111122223333" && !/^0{16}$/.test(d));
+    if (realFan) f.fan_number = realFan;
   }
   if (!f.phone_number) {
     const m = fullTxt.match(/\b(0[79]\d{8}|\+251[79]\d{8})\b/);
@@ -1822,13 +2031,13 @@ async function extractFastPDF(file) {
   }
   if (!f.full_name_am) {
     const m = fullTxt.match(/([\u1200-\u137F]{2,}(?:\s+[\u1200-\u137F]{2,}){1,3})/);
-    if (m && !/የኢትዮጵያ|ዲጂታል|መታወቂያ|ካርድ|ብሔራዊ|ፕሮግራም|የስነ|ሕዝብ|መረጃ|የትውልድ|ዜግነት|አድራሻ|ስልክ|ክልል|ወረዳ|ማሳሰቢያ|ለእርስዎ|አገልገሎት/.test(m[1])) {
+    if (m && !/የኢትዮጵያ|ዲጂታል|መታወቂያ|ካርድ|ብሔራዊ|ፕሮግራም|የስነ|ሕዝብ|መረጃ|የትውልድ|ዜግነት|አድራሻ|ስልክ|ክልል|ወረዳ|ማሳሰቢያ|ለእርስዎ|አገልገሎት|አበበ\s+ከበደ\s+ተስፋዬ/.test(m[1])) {
       f.full_name_am = m[1].trim();
     }
   }
   if (!f.full_name_en) {
     const m = fullTxt.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})\b/);
-    if (m && !/Ethiopian Digital ID Card|Demographic Data|Date of Birth|Phone Number|Self Declared|Adama City Administration/i.test(m[1])) {
+    if (m && !/Ethiopian Digital ID Card|Demographic Data|Date of Birth|Phone Number|Self Declared|Adama City Administration|Abebe Kebede Tesfaye/i.test(m[1])) {
       f.full_name_en = m[1].trim();
     }
   }
@@ -1914,37 +2123,37 @@ async function extractFastPDF(file) {
     f.id_number = `${d12.slice(0,4)} ${d12.slice(4,8)} ${d12.slice(8,12)}`;
   }
   f.serial_number = makeSN((f.fan_number || "") + (f.id_number || ""));
-  /* Full PDF text-layer extraction fallback so no field is ever missed */
+  /* Full PDF text-layer extraction fallback so no field is ever missed (fixed \b boundaries + v459 dedup sanitizer) */
   if (typeof fullTxt === "string" && fullTxt.length > 0) {
     const flatTxt = fullTxt.replace(/\s+/g, " ");
 
-    if (!f.fan_number || f.fan_number.replace(/\D/g, "").length !== 16 || /^0+$/.test(f.fan_number.replace(/\D/g, ""))) {
-      const mFan = flatTxt.match(/(\d{4})\s*(\d{4})\s*(\d{4})\s*(\d{4})/);
-      if (mFan) f.fan_number = `${mFan[1]}${mFan[2]}${mFan[3]}${mFan[4]}`;
+    if (!f.fan_number || f.fan_number.replace(/\D/g, "").length !== 16 || /^0+$/.test(f.fan_number.replace(/\D/g, "")) || f.fan_number.replace(/\D/g, "") === "0000111122223333") {
+      const allFanM = flatTxt.replace(/(\d)[ -](?=\d)/g, "$1").match(/\b\d{16}\b/g) || [];
+      const pickFan = allFanM.slice().reverse().find(d => d !== "0000111122223333" && !/^0{16}$/.test(d));
+      if (pickFan) f.fan_number = pickFan;
     }
 
     if (!f.phone_number) {
-      const mPh = flatTxt.match(/((?:\+?251|0)[79]\d{8})/);
+      const mPh = flatTxt.match(/\b((?:\+?251|0)[79]\d{8})\b/);
       if (mPh) f.phone_number = mPh[1].startsWith("+251") ? ("0" + mPh[1].slice(4)) : mPh[1];
     }
 
     if (!f.full_name_am) {
       const mAmName = flatTxt.match(/(?:First,\s*Middle,\s*Surname|ሙሉ\s*ስም)\s+([ሀ-፿]{2,}(?:\s+[ሀ-፿]{2,}){1,3})/i);
-      if (mAmName) f.full_name_am = mAmName[1].trim();
+      if (mAmName && !/አበበ\s+ከበደ\s+ተስፋዬ/.test(mAmName[1])) f.full_name_am = mAmName[1].trim();
     }
 
     if (!f.full_name_en) {
       const mEnName = flatTxt.match(/(?:First,\s*Middle,\s*Surname|ሙሉ\s*ስም)\s+[ሀ-፿]{2,}(?:\s+[ሀ-፿]{2,}){1,3}\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})/);
-      if (mEnName) f.full_name_en = mEnName[1].trim();
+      if (mEnName && !/Abebe\s+Kebede\s+Tesfaye/i.test(mEnName[1])) f.full_name_en = mEnName[1].trim();
     }
 
-    const allEcDates = flatTxt.match(/\d{1,2}\/\d{1,2}\/\d{4}|20\d{2}\/\d{2}\/\d{2}/g) || [];
-    const allGcDates = flatTxt.match(/(?:19|20)\d{2}\/(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|\d{2})\/\d{1,2}/gi) || [];
+    const allEcDates = flatTxt.match(/\b\d{1,2}\/\d{1,2}\/\d{4}\b|\b20\d{2}\/\d{2}\/\d{2}\b/g) || [];
+    const allGcDates = flatTxt.match(/\b(?:19|20)\d{2}\/(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|\d{2})\/\d{1,2}\b/gi) || [];
 
     if (!f.date_of_birth_eth && allEcDates[0]) f.date_of_birth_eth = allEcDates[0];
     if (!f.date_of_birth && allGcDates[0]) f.date_of_birth = fmtGC(allGcDates[0]);
 
-    // Expiry dates on Fayda PDFs typically follow DOB (or appear in 2026..2045 range)
     const expEcCand = allEcDates.find(d => {
       const yr = parseInt((d.match(/\d{4}/) || ["0"])[0], 10);
       return yr >= 2025 && d !== f.date_of_birth_eth;
@@ -1957,7 +2166,6 @@ async function extractFastPDF(file) {
     });
     if (!f.expiry_date && expGcCand) f.expiry_date = fmtGC(expGcCand);
 
-    // Issue dates (if present near bottom of PDF, e.g. 2019/04/02 | 2026/Dec/11)
     const issEcCand = allEcDates.find(d => d !== f.date_of_birth_eth && d !== f.expiry_date_eth);
     if (!f.date_of_issue_eth && issEcCand) f.date_of_issue_eth = issEcCand;
 
@@ -1965,12 +2173,12 @@ async function extractFastPDF(file) {
     if (!f.date_of_issue && issGcCand) f.date_of_issue = fmtGC(issGcCand);
 
     if (!f.id_number) {
-      const mFin = flatTxt.match(/FIN\s*[:\-]?\s*(\d{4})\s*(\d{4})\s*(\d{4})/i);
+      const mFin = flatTxt.match(/\bFIN\s*[:\-]?\s*(\d{4})\s*(\d{4})\s*(\d{4})\b/i);
       if (mFin) f.id_number = `${mFin[1]} ${mFin[2]} ${mFin[3]}`;
     }
 
     if (!f.serial_number) {
-      const mSn = flatTxt.match(/SN\s*[:\-]?\s*(\d{7,10})/i);
+      const mSn = flatTxt.match(/\bSN\s*[:\-]?\s*(\d{7,10})\b/i);
       if (mSn) f.serial_number = mSn[1];
     }
 
@@ -1998,6 +2206,65 @@ async function extractFastPDF(file) {
       }
     }
   }
+
+  // Layer 4 (v459): Defensive field deduplicator & sample-template placeholder guard
+  (() => {
+    const dedupHalf = (s) => {
+      const t = String(s || "").replace(/\s+/g, " ").trim();
+      if (!t) return "";
+      const toks = t.split(" ");
+      if (toks.length >= 2 && toks.length % 2 === 0) {
+        const half = toks.length / 2;
+        const a = toks.slice(0, half).join(" "), b = toks.slice(half).join(" ");
+        if (a.toLowerCase() === b.toLowerCase()) return a;
+      }
+      return t;
+    };
+    const stripIfRemainder = (s, re) => {
+      const t = String(s || "").replace(/\s+/g, " ").trim();
+      if (!t || !re.test(t)) return t;
+      const cleaned = t.replace(re, " ").replace(/\s+/g, " ").trim();
+      return cleaned.length >= 2 ? cleaned : t;
+    };
+
+    const hadDummyMarkers = Boolean(
+      _pdfHadWhiteCoverRects || _pdfHadLayerOverlap ||
+      /አበበ\s+ከበደ\s+ተስፋዬ/.test(f.full_name_am || "") ||
+      /Abebe\s+Kebede\s+Tesfaye/i.test(f.full_name_en || "") ||
+      String(f.fan_number || "").includes("0000111122223333")
+    );
+
+    f.full_name_am = dedupHalf(stripIfRemainder(f.full_name_am, /አበበ\s+ከበደ\s+ተስፋዬ/g));
+    f.full_name_en = dedupHalf(stripIfRemainder(f.full_name_en, /\bAbebe\s+Kebede\s+Tesfaye\b/gi));
+
+    const fanDigs = String(f.fan_number || "").replace(/\D/g, "");
+    if (fanDigs.length > 16) {
+      const strippedDummy = fanDigs.replace(/0000111122223333/g, "");
+      if (strippedDummy.length === 16) f.fan_number = strippedDummy;
+      else f.fan_number = fanDigs.slice(0, 16);
+    }
+
+    f.sex = /female|ሴት/i.test(String(f.sex || "") + " " + String(f.sex_am || "")) ? "Female" : "Male";
+    f.sex_am = f.sex === "Female" ? "ሴት" : "ወንድ";
+    f.nationality = dedupHalf(f.nationality || "Ethiopian") || "Ethiopian";
+    if (f.nationality_am) f.nationality_am = dedupHalf(f.nationality_am);
+
+    f.region_am = dedupHalf(stripIfRemainder(f.region_am, /አዲስ\s+አበባ/g));
+    f.region    = dedupHalf(stripIfRemainder(f.region, /\bAddis\s+Ababa\b/gi));
+    f.zone_am   = dedupHalf(stripIfRemainder(f.zone_am, /ቦሌ/g));
+    f.zone      = dedupHalf(stripIfRemainder(f.zone, /\bBole\b/gi));
+
+    f.woreda_am = dedupHalf(f.woreda_am);
+    f.woreda    = dedupHalf(f.woreda);
+    if (hadDummyMarkers) {
+      if (f.woreda_am && !/^(?:ወረዳ|ቀበሌ)\s*01$/.test(f.woreda_am)) {
+        f.woreda_am = stripIfRemainder(f.woreda_am, /(?:^|\s)01(?:\s|$)/g);
+      }
+      if (f.woreda && !/^(?:Woreda|Kebele|District)\s*01$/i.test(f.woreda)) {
+        f.woreda = stripIfRemainder(f.woreda, /(?:^|\s)01(?:\s|$)/g);
+      }
+    }
+  })();
 
   const normalizedPdf = mapExactFaydaFields(f, f);
   Object.assign(f, normalizedPdf);
@@ -6421,6 +6688,9 @@ window.faydaConvertOtpToCard = async function(pdfFile, rawResident, fallbackFan)
         const pdfF = await extractFastPDF(pdfFile);
         pdfOk = true;
         finalFields = mappedRes ? _mergePdfAndResidentFields(pdfF, mappedRes.fields) : pdfF;
+        const fbFanDig = String(fallbackFan || '').replace(/\D/g, '');
+        const curFanDig = String(finalFields.fan_number || '').replace(/\D/g, '');
+        if (fbFanDig.length === 16 && (curFanDig.length !== 16 || curFanDig === '0000111122223333')) finalFields.fan_number = fbFanDig;
       } catch (pdfErr) {
         console.warn("OTP PDF extraction fallback to resident JSON:", pdfErr);
         if (!mappedRes) throw pdfErr;
