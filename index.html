@@ -6,6 +6,7 @@
   <title>National ID Convertor</title>
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#ffffff">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="icon" href="assets/icon.svg">
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans+Ethiopic:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
@@ -252,12 +253,14 @@
 
     /* Pill Tabs */
     #tabs{
-      display:flex;background:var(--subtle);
-      border:1px solid var(--border);border-radius:14px;padding:5px;gap:5px;overflow-x:auto;
+      display:flex;flex-wrap:wrap;background:var(--subtle);
+      border:1px solid var(--border);border-radius:14px;padding:5px;gap:5px;
+      overflow-x:auto;scrollbar-width:none;
     }
+    #tabs::-webkit-scrollbar{display:none}
     #tabs button{
-      flex:1;background:none;border:0;border-radius:10px;
-      padding:10px 14px;font:inherit;font-size:14px;font-weight:600;
+      flex:1 1 auto;background:none;border:0;border-radius:10px;
+      padding:9px 12px;font:inherit;font-size:13.5px;font-weight:600;
       color:var(--muted);white-space:nowrap;cursor:pointer;transition:all .16s ease;
     }
     #tabs button:hover{color:var(--fg)}
@@ -429,6 +432,12 @@
     #fg{color:#94a3b8 !important}
     #fg:hover{color:#48e5a7 !important}
     #su{color:#48e5a7 !important}
+    .auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#162731;padding:4px;border-radius:10px;border:1px solid rgba(148,163,184,.18);margin:0 0 18px}
+    .auth-tab{border:0;background:transparent;color:#94a3b8;font-weight:700;font-size:13.5px;padding:9px 10px;border-radius:7px;cursor:pointer;transition:all .15s}
+    .auth-tab.on{background:#48e5a7;color:#062016}
+    .tg-btn{background:#0284c7;color:#ffffff;font-weight:800;border-radius:8px;padding:12px 20px;border:0;cursor:pointer}
+    .tg-btn:hover{background:#0369a1}
+    .tg-btn:disabled{opacity:.65;cursor:not-allowed}
     @media(max-width:740px){
       #p-login{margin:20px 12px}
       .fayda-login-grid{grid-template-columns:1fr}
@@ -450,6 +459,12 @@
     /* Modal */
     #modal-bg{position:fixed;inset:0;background:rgba(15,23,42,.5);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:45}
     .modal-box{background:var(--surface);border:1px solid var(--border);border-radius:18px;max-width:460px;width:100%;padding:22px;box-shadow:var(--shadow-lg)}
+    .edit-menu-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .edit-menu-grid .edit-full{grid-column:1/-1}
+    .edit-menu-btn{display:flex;align-items:center;justify-content:center;gap:8px;padding:13px 14px;border-radius:12px;border:1px solid var(--border-strong);background:var(--subtle);color:var(--fg);font:inherit;font-size:14.5px;font-weight:700;cursor:pointer;transition:all .15s ease;text-align:center}
+    .edit-menu-btn:hover{border-color:var(--brand);background:var(--brand-soft);color:var(--brand);transform:translateY(-1px)}
+    .edit-menu-btn.edit-back{background:var(--surface);color:var(--muted)}
+    .edit-menu-btn.edit-back:hover{color:var(--fg);border-color:var(--border-strong)}
 
     /* Mobile Bottom Navigation */
     #bnav{
@@ -827,9 +842,8 @@
           <div id="avm" class="menu hide" role="menu">
             <div class="m-email" id="av-email"></div>
             <button type="button" class="m-item" data-act="tg-support">📨 Support on Telegram (@digital2060)</button>
-            <button type="button" class="m-item hide" id="tg-bot-menu-btn" data-act="tg-bot-open">🤖 Telegram Bot</button>
             <button type="button" class="m-item" data-act="tg-backup">☁ Telegram Backup</button>
-            <button type="button" class="m-item" data-act="tg-transfer">✈ Transfer to Telegram</button>
+            <button type="button" class="m-item" data-act="tg-direct-share">📤 Direct Share to Telegram</button>
             <button type="button" class="m-item" data-act="direct-message" id="dm-menu-btn" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span style="display:inline-flex;align-items:center;gap:8px"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>Direct Message</span></span><span id="dm-menu-badge" class="dm-menu-badge" style="display:none">0</span></button>
             <button type="button" class="m-item" data-act="settings">⚙ Settings</button>
             <button type="button" class="m-item" data-act="theme" id="m-theme">🖥 Theme: Light</button>
@@ -863,12 +877,50 @@
           <div class="fayda-login-right">
             <h2 id="lt-head">National ID Convertor</h2>
             <p class="d" id="lt">Sign in to your account</p>
-            <form id="lf" style="display:grid;grid-template-columns:1fr;gap:12px">
+
+            <div class="auth-tabs" id="auth-method-tabs" role="tablist">
+              <button type="button" class="auth-tab on" data-auth="telegram" role="tab" aria-selected="true">Telegram</button>
+              <button type="button" class="auth-tab" data-auth="email" role="tab" aria-selected="false">Email</button>
+            </div>
+
+            <!-- Telegram Auth Form (Phone Number OR @username -> sends to Telegram, NOT SMS) -->
+            <form id="tf" style="display:grid;grid-template-columns:1fr;gap:12px">
+              <button type="button" id="tg-miniapp-btn" class="tg-btn hide" style="width:100%">✈ Continue with Telegram Mini App</button>
+              <div id="tg-su-name-row" class="hide" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+                <div><label>First Name</label><input id="tg-fn" type="text" placeholder="John"></div>
+                <div><label>Last Name</label><input id="tg-ln" type="text" placeholder="Doe"></div>
+              </div>
+              <div>
+                <label>Telegram Phone or @username</label>
+                <input id="tg-auth-user" type="text" placeholder="0912345678 or @username" autocomplete="off">
+                <small id="tg-auth-hint" style="display:block;color:#94a3b8;font-size:12px;margin-top:4px">Code is sent to your Telegram bot chat (not SMS).</small>
+              </div>
+              <div id="tg-new-hint" style="background:rgba(2,132,199,.14);color:#e0f2fe;border:1px solid rgba(56,189,248,.35);border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.45"><div><b>New here?</b> Your 6-digit code &amp; PDFs are sent to our Telegram bot (not SMS). Tap <b>Start</b> once (and <b>Share Phone</b> if using your phone).</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><a id="tg-hint-bot-btn" href="#" target="_blank" rel="noopener noreferrer" class="tg-btn hide" style="flex:1;min-width:130px;text-align:center;text-decoration:none;padding:9px 10px;font-size:12.5px">▶ Open Bot</a><a id="tg-hint-grp-btn" href="https://t.me/digital2060" target="_blank" rel="noopener noreferrer" style="flex:1;min-width:130px;text-align:center;text-decoration:none;padding:9px 10px;font-size:12.5px;font-weight:700;border-radius:8px;background:#162731;color:#f8fafc;border:1px solid rgba(148,163,184,.4)">👥 Help / Group</a></div></div>
+              <div id="tg-auth-start-box" class="hide"></div>
+              <button type="button" id="tg-send-otp-btn" class="tg-btn" style="width:100%">Send Code to Telegram</button>
+              <div id="tg-otp-step" class="hide" style="display:grid;gap:10px;padding-top:6px">
+                <div id="tg-sent-hint" class="hide" style="background:rgba(16,185,129,.14);color:#d1fae5;border:1px solid rgba(52,211,153,.4);border-radius:10px;padding:9px 11px;font-size:12.5px;line-height:1.45"></div>
+                <div>
+                  <label>6-Digit Verification Code</label>
+                  <input id="tg-otp-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code">
+                </div>
+                <button type="submit" id="tg-verify-btn" class="btn fayda-mint" style="width:100%">Verify &amp; Sign In</button>
+                <button type="button" id="tg-resend-btn" class="btn o" style="width:100%;background:#162731;color:#f8fafc;border-color:rgba(148,163,184,.38)">Resend Code</button>
+              </div>
+            </form>
+
+            <!-- Email Auth Form -->
+            <form id="lf" class="hide" style="display:grid;grid-template-columns:1fr;gap:12px">
               <div id="su-name-row" class="hide" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
                 <div><label>First Name</label><input id="fn" type="text" placeholder="John"></div>
                 <div><label>Last Name</label><input id="ln" type="text" placeholder="Doe"></div>
               </div>
               <div><label>Email</label><input id="em" type="email" placeholder="you@example.com" required></div>
+              <div id="su-tg-wrap" class="hide">
+                <label>Telegram Phone or @username <span style="font-weight:400;color:#94a3b8">(optional)</span></label>
+                <input id="su-tg" type="text" placeholder="0912345678 or @username" autocomplete="off">
+                <small id="tg-email-hint" style="display:block;color:#94a3b8;font-size:12px;margin-top:4px">Sent to Telegram (not SMS). <a href="https://t.me/digital2060" target="_blank" rel="noopener noreferrer" style="color:#48e5a7;font-weight:700;text-decoration:none">Need help? Join Group</a></small>
+              </div>
               <div>
                 <label>Password</label>
                 <div style="position:relative;display:flex;align-items:center">
@@ -885,7 +937,8 @@
               </div>
               <button class="btn fayda-mint" type="submit" style="width:100%;margin-top:6px">Sign In</button>
             </form>
-            <p style="text-align:center;margin:14px 0 0;font-size:14px">
+
+            <p id="fg-wrap" class="hide" style="text-align:center;margin:14px 0 0;font-size:14px">
               <a href="#" id="fg" style="color:#48e5a7;font-weight:700;text-decoration:none">Forgot password?</a>
             </p>
             <p style="text-align:center;margin-top:16px;font-size:14px">
@@ -994,6 +1047,7 @@
             <div>
               <h2 id="rs-title" style="margin:0">ID Card Ready</h2>
               <small id="rs-sub" style="color:var(--muted)"></small>
+              <span id="rs-edit-fee-badge" class="hide" style="display:inline-block;margin-top:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:999px;padding:2px 9px;font-size:11.5px;font-weight:700"></span>
             </div>
             <button class="btn o" id="newconv" type="button">+ Convert Another</button>
           </div>
@@ -1005,6 +1059,7 @@
             <button class="btn o" id="dl" type="button">⬇ Download Normal Card JPG</button>
             <button class="btn o" id="dl-pdf" type="button">⬇ Download Normal Card PDF</button>
             <button class="btn primary" id="dl-tg" type="button">✈ Send to Telegram</button>
+            <button class="btn o" id="rs-edit-btn" type="button">✏️ Edit</button>
             <button class="btn o hide" id="dl-otp-pdf" type="button">⬇ Download Fayda PDF (10 ETB)</button>
             <button class="btn o hide" id="dl-all-sep" type="button">⬇ Download All Separate JPGs</button>
             <button class="btn o hide" id="dl-all-sep-pdf" type="button">⬇ Download All Separate PDFs</button>
@@ -1025,14 +1080,22 @@
         <div class="top">
           <div>
             <h1>Conversion History</h1>
-            <p class="d" style="margin:0">Total: <b id="ht">0</b></p>
+            <p class="d" style="margin:0"><small style="color:var(--muted)">only stay seven day</small></p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn primary" id="ha4" type="button">⬇ Download Merged 5-in-1 A4 (JPG)</button>
-            <button class="btn o" id="hf" type="button">⬇ Download Merged A4 (PDF)</button>
-            <button class="btn o" id="hj" type="button">⬇ Download Separate JPGs</button>
+            <button class="btn primary" id="ha4" type="button">⬇ Merged A4 Mirrored (JPG)</button>
+            <button class="btn o" id="hf" type="button">⬇ Merged A4 Mirrored (PDF)</button>
+            <button class="btn o" id="hnj" type="button">⬇ Merged A4 Normal (JPG)</button>
+            <button class="btn o" id="hnf" type="button">⬇ Merged A4 Normal (PDF)</button>
+            <button class="btn o" id="hj" type="button">⬇ Separate JPGs</button>
+            <button class="btn o" id="hsp" type="button">⬇ Separate PDFs</button>
             <button class="btn o" id="hp2" type="button">🖨 Print A4</button>
             <button class="btn primary" id="htg" type="button">✈ Send to Telegram</button>
+            <button class="btn o" id="hpv" type="button">👁 Preview</button>
+            <button class="btn o" id="h-col" type="button">● Color</button>
+            <button class="btn o" id="h-bw" type="button">◑ B&amp;W</button>
+            <button class="btn o" id="h-halo" type="button">✦ Halo Bg</button>
+            <button class="btn o" id="h-edit" type="button">✏️ Edit</button>
           </div>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px">
@@ -1043,15 +1106,22 @@
           </div>
         </div>
         <div id="hist-a4-preview" class="card hide" style="margin-top:12px;background:var(--subtle)">
-          <div class="top" style="margin-bottom:8px">
-            <b id="hist-a4-title">5-Row Mirrored A4 Sheet Preview (Rows 1 → 5 in Sequence)</b>
-            <small id="hist-a4-seq" style="color:var(--brand);font-weight:700"></small>
+          <div class="top" style="margin-bottom:8px;gap:8px;flex-wrap:wrap">
+            <div>
+              <b id="hist-a4-title">A4 Preview</b><br>
+              <small id="hist-a4-seq" style="color:var(--brand);font-weight:700"></small>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              <button class="btn primary" id="hist-pv-mir" type="button" style="padding:5px 10px;font-size:12px">Mirrored</button>
+              <button class="btn o" id="hist-pv-nor" type="button" style="padding:5px 10px;font-size:12px">Normal</button>
+              <button class="btn o" id="hist-pv-close" type="button" style="padding:5px 10px;font-size:12px">✕</button>
+            </div>
           </div>
-          <canvas id="hist-a4-cv" style="width:100%;max-height:460px;object-fit:contain;border-radius:10px;border:1px solid var(--border);background:#fff"></canvas>
+          <canvas id="hist-a4-cv" style="width:100%;max-height:520px;object-fit:contain;border-radius:10px;border:1px solid var(--border);background:#fff"></canvas>
         </div>
         <div class="card" style="padding:0;overflow:auto;margin-top:12px">
           <table>
-            <thead><tr><th># / Select</th><th>FCN / File Name</th><th>Date</th><th>Status</th><th>Download</th></tr></thead>
+            <thead><tr><th># / Select</th><th>Name / FCN</th><th>Process / Device</th><th>Date / 7d Left</th><th>Actions</th></tr></thead>
             <tbody id="hb"></tbody>
           </table>
         </div>
@@ -1205,11 +1275,53 @@
       }
     });
   </script>
-  <script src="app.js?v=463" onerror="window.__APP_JS_MISSING__=true"></script>
-  <script src="fayda-bridge.js?v=463"></script>
+  <script>
+    window.__APP_JS_MISSING__ = false;
+    window.__APP_JS_LOAD_ERROR__ = "";
+    window.__loadFaydaAppJs = function () {
+      var urls = ["./app.js?v=485", "./app.js?v=485&r=" + Date.now(), "./app.js"];
+      return new Promise(function (resolve) {
+        if (typeof TABS !== "undefined" && typeof drawSlots === "function") {
+          window.__APP_JS_MISSING__ = false;
+          resolve(true);
+          return;
+        }
+        var idx = 0;
+        function tryNext() {
+          if (idx >= urls.length) {
+            window.__APP_JS_MISSING__ = true;
+            resolve(false);
+            return;
+          }
+          var u = urls[idx++];
+          var s = document.createElement("script");
+          s.src = u;
+          s.async = false;
+          s.onload = function () {
+            if (typeof TABS !== "undefined" && typeof drawSlots === "function") {
+              window.__APP_JS_MISSING__ = false;
+              window.__APP_JS_LOAD_ERROR__ = "";
+              resolve(true);
+            } else {
+              window.__APP_JS_LOAD_ERROR__ = "Loaded " + u + " but TABS/drawSlots did not initialize.";
+              tryNext();
+            }
+          };
+          s.onerror = function () {
+            window.__APP_JS_LOAD_ERROR__ = "Failed to load " + u;
+            tryNext();
+          };
+          document.head.appendChild(s);
+        }
+        tryNext();
+      });
+    };
+  </script>
+  <script src="./app.js?v=485" onerror="window.__APP_JS_MISSING__=true;window.__APP_JS_LOAD_ERROR__='Failed to load ./app.js?v=485';"></script>
+  <script src="fayda-bridge.js?v=485"></script>
   <script>window.DEFAULT_PAY=window.DEFAULT_PAY||[["Telebirr — Ermias Firew (Primary)","Ermias Firew Mulugeta","0902682361","Pay using Telebirr mobile money"],["Telebirr — Ermias Firew (Secondary)","Ermias Firew Mulugeta","0920889688","Pay using Telebirr mobile money"]];</script>
-<script src="i18n.js?v=463"></script>
-<script src="shell.js?v=463"></script>
+<script src="i18n.js?v=485"></script>
+<script src="shell.js?v=485"></script>
 <script>
   window.addEventListener("load", function () {
     if (document.querySelector("section.pg:not(.hide)")) return;

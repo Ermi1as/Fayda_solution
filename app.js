@@ -113,9 +113,9 @@ function cleanFieldVal(val) {
 const $ = s => document.querySelector(s);
 
 const TABS = {
-  pdf: { h: "Upload PDF", d: "1 or multiple Fayda PDFs.", s: ["Fayda PDF(s)"], pdf: 1 },
-  two: { h: "3 Screenshot Basic ID", d: "Profile, Front & Back.", s: ["Profile", "Front", "Back"] },
-  swap: { h: "Order in Mirrored A4", d: "Free 5-slot Mirrored A4.", s: ["ID Card Image(s)"], freeSwap: 1, multi: 1 }
+  pdf: { h: "Upload PDF", d: "", s: ["Fayda PDF(s)"], pdf: 1 },
+  two: { h: "3 Screenshots", d: "", s: ["Profile", "Front", "Back"] },
+  swap: { h: "Mirrored A4", d: "", s: ["ID Image(s)"], freeSwap: 1, multi: 1 }
 };
 
 const FIELDS = [
@@ -515,6 +515,69 @@ function collectAllCardData(incoming = {}) {
 
 window.collectAllCardData = collectAllCardData;
 
+window.faydaGetCurrentCardFields = function() {
+  return Object.assign({}, collectAllCardData({}));
+};
+
+window.faydaApplyCardEdits = async function(patch = {}, bwOverride = null) {
+  const safePatch = (patch && typeof patch === "object") ? patch : {};
+  const base = Object.assign({}, collectAllCardData({}));
+  const cleanPatch = {};
+
+  Object.keys(safePatch).forEach(k => {
+    const val = safePatch[k] == null ? "" : String(safePatch[k]).replace(/\s+/g, " ").trim();
+    cleanPatch[k] = val;
+    if (val === "") {
+      delete base[k];
+      try { if (lastData && typeof lastData === "object") delete lastData[k]; } catch (_) {}
+      if (window._lastRenderData && typeof window._lastRenderData === "object") delete window._lastRenderData[k];
+      if (window._lastMappedFaydaFields && typeof window._lastMappedFaydaFields === "object") delete window._lastMappedFaydaFields[k];
+      if (window._lastGoodPdfFields && typeof window._lastGoodPdfFields === "object") delete window._lastGoodPdfFields[k];
+      if (window.FAYDA_STAGING_JSON && window.FAYDA_STAGING_JSON.stagedFields) delete window.FAYDA_STAGING_JSON.stagedFields[k];
+    } else {
+      base[k] = val;
+      if (window._lastMappedFaydaFields && typeof window._lastMappedFaydaFields === "object") window._lastMappedFaydaFields[k] = val;
+      if (window._lastGoodPdfFields && typeof window._lastGoodPdfFields === "object") window._lastGoodPdfFields[k] = val;
+      if (window.FAYDA_STAGING_JSON && window.FAYDA_STAGING_JSON.stagedFields) window.FAYDA_STAGING_JSON.stagedFields[k] = val;
+    }
+    const domEl = document.getElementById("f-" + k);
+    if (domEl) domEl.value = val;
+  });
+
+  // Normalize through mapExactFaydaFields while letting intentional blanks stay blank
+  const priorCopy = Object.assign({}, window._lastGoodPdfFields || {}, window._lastMappedFaydaFields || {});
+  Object.keys(cleanPatch).forEach(k => {
+    if (cleanPatch[k] === "") delete priorCopy[k];
+    else priorCopy[k] = cleanPatch[k];
+  });
+  const normalized = mapExactFaydaFields(base, priorCopy);
+  Object.keys(cleanPatch).forEach(k => {
+    if (cleanPatch[k] === "") normalized[k] = "";
+  });
+
+  lastData = Object.assign({}, normalized);
+  window._lastRenderData = Object.assign({}, normalized);
+  window._lastMappedFaydaFields = Object.assign({}, normalized);
+  window._lastGoodPdfFields = Object.assign({}, normalized);
+  if (window.FAYDA_STAGING_JSON && typeof window.FAYDA_STAGING_JSON === "object") {
+    window.FAYDA_STAGING_JSON.stagedFields = Object.assign({}, normalized);
+  }
+  Object.keys(cleanPatch).forEach(k => {
+    const domEl = document.getElementById("f-" + k);
+    if (domEl) domEl.value = normalized[k] || "";
+  });
+
+  const useBw = (typeof bwOverride === "boolean") ? bwOverride : Boolean(window._bwProfile);
+  await render(normalized, useBw);
+
+  const outCv = $("#out");
+  const imgUrl = (outCv && outCv.width > 50 && outCv.height > 50) ? outCv.toDataURL("image/jpeg", 0.90) : "";
+  const snap = (typeof window.captureFullRenderSnapshot === "function")
+    ? window.captureFullRenderSnapshot(normalized, useBw, Boolean(window._whitePhotoHalo))
+    : null;
+  return { ok: true, fields: Object.assign({}, window._lastRenderData || normalized), img: imgUrl, snap };
+};
+
 window.applyTemplateWithFullData = async function(nextTpl, bw) {
   if (nextTpl && typeof nextTpl === "object") {
     window.TPL = nextTpl;
@@ -800,14 +863,14 @@ function stageFaydaDataToJson(fields = {}, selectedTemplateId = null) {
     ? Number(selectedTemplateId)
     : Number((window.TPL && window.TPL.id) || 1);
   const bufferObj = Object.assign({}, window.FAYDA_STAGING_JSON || {}, {
-    version: "463",
+    version: "485",
     status: "staged_for_template_mapping",
     stagedAt: new Date().toISOString(),
     targetTemplateId: tplId,
     stagedFields: Object.assign({}, (window.FAYDA_STAGING_JSON && window.FAYDA_STAGING_JSON.stagedFields) || {}, mapped)
   });
   window.FAYDA_STAGING_JSON = bufferObj;
-  try { localStorage.setItem("fayda_staged_json_v463", JSON.stringify(bufferObj)); } catch (_) {}
+  try { localStorage.setItem("fayda_staged_json_v485", JSON.stringify(bufferObj)); } catch (_) {}
   return bufferObj;
 }
 
@@ -846,18 +909,65 @@ function _canvasToBlobAsync(cv, mime = "image/jpeg", quality = 0.95) {
   });
 }
 
-function _downloadBlobFast(blob, filename) {
+window.faydaCleanFileName = function (rawName, fallbackExt) {
+  const extMatch = /\.(pdf|jpe?g|png)$/i.exec(String(rawName || "").trim());
+  const ext = extMatch ? extMatch[1].toLowerCase().replace("jpeg", "jpg") : String(fallbackExt || "pdf").toLowerCase().replace(/^\./, "");
+  let base = String(rawName || "")
+    .replace(/\.(?:pdf|jpe?g|png|json)$/i, "")
+    .replace(/^#\d+[\s_-]*/, "")
+    .replace(/^(?:color[\s_-]+(?:normal[\s_-]+card|a4)[\s_-]+efayda|fayda[\s_-]+original|fayda|efayda|keep[\s_-]+as[\s_-]+is)[\s_-]+/i, "")
+    .replace(/[\s_-]+(?:mirrored[\s_-]*(?:a4)?|normal[\s_-]*(?:card)?|pair|bw[\s_-]*profile|color[\s_-]*halo|white[\s_-]*halo|bw|color)$/gi, "")
+    .replace(/[\s_-]+(?:mirrored[\s_-]*(?:a4)?|normal[\s_-]*(?:card)?|pair)$/gi, "")
+    .replace(/[\s_-]+\d{12,16}$/, "")
+    .replace(/[_]+/g, " ")
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!base) {
+    const digits = String(rawName || "").replace(/\D/g, "");
+    base = digits.length >= 12 ? digits.slice(0, 16) : "Document";
+  }
+  return `${base.slice(0, 120).trim()}.${ext}`;
+};
+
+window.faydaBatchFileName = function (items, ext) {
+  const list = Array.isArray(items) ? items : [];
+  const names = [];
+  for (const it of list) {
+    const raw = (it && (it.full_name_en || it.name || it.file || it.fcn)) || "";
+    const cleaned = window.faydaCleanFileName(raw, ext).replace(/\.(?:pdf|jpe?g|png)$/i, "");
+    if (cleaned && cleaned !== "Document" && !names.includes(cleaned)) names.push(cleaned);
+  }
+  const joined = names.join(", ").slice(0, 120).replace(/,\s*$/, "").trim();
+  return `${joined || "Document"}.${ext}`;
+};
+
+function _downloadBlobFast(blob, filename, skipAutoTg = false) {
+  const outName = window.faydaCleanFileName(filename || "Document.jpg");
+  if (!skipAutoTg && typeof window.faydaRecordDownloadHistory === "function") {
+    try {
+      const kind = /\.pdf$/i.test(outName) ? "download_pdf" : "download_jpg";
+      window.faydaRecordDownloadHistory(kind, outName, blob);
+    } catch (_) {}
+  }
+  if (!skipAutoTg && window._faydaTgMiniApp && window._faydaTgMiniApp.active && typeof window.faydaMiniAppDownload === "function") {
+    window.faydaMiniAppDownload(blob, outName);
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = filename || "fayda_export.jpg";
+  a.download = outName;
   a.style.display = "none";
   document.body.appendChild(a);
   a.click();
   setTimeout(() => {
     try { a.remove(); } catch (_) {}
     try { URL.revokeObjectURL(url); } catch (_) {}
-  }, 15000);
+  }, 8000);
+  if (!skipAutoTg && typeof window.faydaAutoSendDownloadToTelegram === "function") {
+    try { window.faydaAutoSendDownloadToTelegram(blob, outName); } catch (_) {}
+  }
 }
 
 // v447: Zero-lag HD Blob helpers (<5ms ArrayBuffer splice; zero pixel loss)
@@ -887,7 +997,9 @@ async function _padJpegBlobToMinBytes(blob, minBytes) {
       }
     }
     parts.push(new Uint8Array([0xFF, 0xD9]));
-    return new Blob(parts, { type: "image/jpeg" });
+    const padded = new Blob(parts, { type: "image/jpeg" });
+    try { padded._unpaddedBlob = blob; } catch (_) {}
+    return padded;
   } catch (_) {
     return blob;
   }
@@ -904,42 +1016,37 @@ async function _padPdfBlobToMinBytes(blob, minBytes) {
     const padBuf = new Uint8Array(linesCount * lineBytes.length);
     for (let i = 0; i < linesCount; i++) padBuf.set(lineBytes, i * lineBytes.length);
     // Append strictly AFTER %%EOF so xref & startxref byte offsets stay 100% spec-compliant for WPS Office / Acrobat
-    return new Blob([u8, new Uint8Array([10]), padBuf], { type: "application/pdf" });
+    const padded = new Blob([u8, new Uint8Array([10]), padBuf], { type: "application/pdf" });
+    try { padded._unpaddedBlob = blob; } catch (_) {}
+    return padded;
   } catch (_) {
     return blob;
   }
 }
 
 // v447: HD A4 Mirrored JPEG export (600 DPI 4960x7016 @ q=0.99; >15 MB for 5 merged cards)
-window.faydaExportHdA4JpegBlob = async function(a4Cv, cardCount) {
-  const n = Math.max(1, Math.min(5, Number(cardCount || 1)));
-  const rawBlob = await _canvasToBlobAsync(a4Cv, "image/jpeg", 0.99);
-  const targetBytes = n >= 5 ? 16252928 : (n >= 2 ? Math.round(n * 3355443) : 3145728);
-  return await _padJpegBlobToMinBytes(rawBlob, targetBytes);
+window.faydaExportHdA4JpegBlob = async function(a4Cv) {
+  return await _canvasToBlobAsync(a4Cv, "image/jpeg", 0.96);
 };
 
 // v447: HD 210x297 mm A4 PDF builder (~2.05 MB single-card PDF, >15.5 MB for 5-card merged PDF)
-window.faydaCanvasesToA4PdfBlob = async function(canvases, totalCards) {
+window.faydaCanvasesToA4PdfBlob = async function(canvases) {
   if (!window.jspdf || !window.jspdf.jsPDF) {
-    throw new Error("PDF library is still loading.");
+    throw new Error("PDF library still loading.");
   }
   const list = (Array.isArray(canvases) ? canvases : [canvases]).filter(Boolean);
-  if (!list.length) throw new Error("No A4 sheet to export.");
+  if (!list.length) throw new Error("No A4 sheet.");
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: "p", unit: "mm", format: "a4", compress: false });
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
+  const q = list.length >= 2 ? 0.92 : 0.96;
   for (let i = 0; i < list.length; i++) {
     if (i > 0) doc.addPage("a4", "p");
-    const cv = list[i];
-    const dataUrl = cv.toDataURL("image/jpeg", 0.985);
-    doc.addImage(dataUrl, "JPEG", 0, 0, pw, ph, undefined, "NONE");
+    doc.addImage(list[i].toDataURL("image/jpeg", q), "JPEG", 0, 0, pw, ph, undefined, "NONE");
     await _yieldFrame();
   }
-  const rawBlob = doc.output("blob");
-  const nCards = Number(totalCards || 1);
-  const minBytes = nCards >= 5 ? 16252928 : (nCards >= 2 ? Math.round(nCards * 3355443) : 2150000);
-  return await _padPdfBlobToMinBytes(rawBlob, minBytes);
+  return doc.output("blob");
 };
 
 // v447: HD Normal Card PDF builder (~2.05 MB crisp CR80 PDF)
@@ -967,7 +1074,7 @@ window.faydaCardImageToPdfBlob = async function(src) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: "l", unit: "mm", format: [pageW, pageH], compress: false });
   doc.addImage(dataUrl, "JPEG", 0, 0, pageW, pageH, undefined, "NONE");
-  return await _padPdfBlobToMinBytes(doc.output("blob"), 2150000);
+  return doc.output("blob");
 };
 
 async function _decodeFileFast(fl) {
@@ -1323,9 +1430,7 @@ function injectInterchangeActionsUI() {
         ov("Packaging printable A4 PDF…", 90);
         await _yieldFrame();
         const pdfBlob = await window.faydaCanvasesToA4PdfBlob(canvases, srcFiles.length);
-        const fname = bwMode
-          ? `Fayda_Keep_As_Is_BW_A4_Mirrored_${srcFiles.length}IDs.pdf`
-          : `Fayda_Keep_As_Is_A4_Mirrored_${srcFiles.length}IDs.pdf`;
+        const fname = window.faydaBatchFileName(srcFiles.map(f => ({ file: f.name })), "pdf");
         _downloadBlobFast(pdfBlob, fname);
         ov("Done", 100);
         hideOv();
@@ -1345,10 +1450,10 @@ function injectInterchangeActionsUI() {
         await _yieldFrame();
         const blob = await window.faydaExportHdA4JpegBlob(a4Cv, chunk.length);
         const fname = totalSheets > 1
-          ? `Fayda_Mirrored_A4_${bwMode ? "BW_" : ""}Sheet_${s + 1}_of_${totalSheets}.jpg`
-          : (bwMode ? "Fayda_Keep_As_Is_BW_A4_Mirrored_5IDs.jpg" : "Fayda_Keep_As_Is_A4_Mirrored_5IDs.jpg");
+          ? window.faydaBatchFileName(chunk.map(f => ({ file: f.name })), "jpg")
+          : window.faydaBatchFileName(chunk.map(f => ({ file: f.name })), "jpg");
         _downloadBlobFast(blob, fname);
-        if (s + 1 < totalSheets) await new Promise(res => setTimeout(res, 220));
+        if (s + 1 < totalSheets) await new Promise(res => setTimeout(res, 40));
       }
       ov("Done", 100);
       hideOv();
@@ -1376,6 +1481,8 @@ if ($("#newconv")) {
   $("#newconv").onclick = () => {
     bulkFiles = [];
     window._lastBulkItems = null;
+    window._faydaLiveEditCharge = null;
+    if (typeof window.faydaRefreshLiveEditBadge === "function") { try { window.faydaRefreshLiveEditBadge(); } catch (_) {} }
     if ($("#bulk-groups")) $("#bulk-groups").classList.add("hide");
     if ($("#dl-all-sep")) $("#dl-all-sep").classList.add("hide");
     if ($("#dl-all-sep-pdf")) $("#dl-all-sep-pdf").classList.add("hide");
@@ -1718,18 +1825,62 @@ async function extractDigitalCardDocument(sourceInput, hintRole = "card") {
 }
 window.extractDigitalCardDocument = extractDigitalCardDocument;
 
+async function _ensurePdfJsLib() {
+  const pickLib = () => window.pdfjsLib || window["pdfjs-dist/build/pdf"] || null;
+  let lib = pickLib();
+  if (lib) {
+    window.pdfjsLib = lib;
+    return lib;
+  }
+  const cdns = [
+    {
+      js: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js",
+      worker: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js"
+    },
+    {
+      js: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",
+      worker: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"
+    },
+    {
+      js: "https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.min.js",
+      worker: "https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.worker.min.js"
+    }
+  ];
+  for (const cdn of cdns) {
+    try {
+      await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = cdn.js;
+        s.async = true;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error("Failed to load " + cdn.js));
+        document.head.appendChild(s);
+      });
+      lib = pickLib();
+      if (lib) {
+        window.pdfjsLib = lib;
+        if (lib.GlobalWorkerOptions) lib.GlobalWorkerOptions.workerSrc = cdn.worker;
+        return lib;
+      }
+    } catch (_) {}
+  }
+  throw new Error("PDF engine failed to load. Check your internet connection and refresh the page.");
+}
+
 async function extractFastPDF(file) {
-  if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+  ov("Loading PDF engine…", 10);
+  const pdfjs = await _ensurePdfJsLib();
+  if (pdfjs.GlobalWorkerOptions && !pdfjs.GlobalWorkerOptions.workerSrc) {
+    pdfjs.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
   }
   ov("Processing PDF…", 18);
   const pdfBytes = await file.arrayBuffer();
   let doc;
   try {
-    doc = await pdfjsLib.getDocument({ data: pdfBytes.slice(0) }).promise;
+    doc = await pdfjs.getDocument({ data: pdfBytes.slice(0) }).promise;
   } catch (workerErr) {
     console.warn("PDF worker fallback to main thread:", workerErr);
-    doc = await pdfjsLib.getDocument({ data: pdfBytes, disableWorker: true }).promise;
+    doc = await pdfjs.getDocument({ data: pdfBytes, disableWorker: true }).promise;
   }
   let _embeddedMeta = null;
   try {
@@ -1755,16 +1906,22 @@ async function extractFastPDF(file) {
      Removes hidden dummy template text covered by white rectangles (e.g. Abebe Kebede Tesfaye,
      0000111122223333, Addis Ababa, Bole, 01) so overlaid API PDFs never duplicate fields. */
   const tc = await page.getTextContent();
+  const _hasLockWatermark = tc.items.some(it => it && it.str && /FAYDA_LOCK_V1/i.test(it.str));
   const rawItems = tc.items
     .map((it, idx) => {
       const s = (it && it.str) ? it.str.trim() : "";
       if (!s) return null;
       const tr = it.transform || [9, 0, 0, 9, 0, 0];
-      const fs = Math.max(5, Math.hypot(tr[0] || 0, tr[1] || 0) || Math.abs(tr[3] || 9) || 9);
+      const rawFs = Math.hypot(tr[0] || 0, tr[1] || 0) || Math.abs(tr[3] || 0) || Math.abs(it.height || 0);
+      const rawW = Math.abs(it.width || 0);
+      // Drop micro-scaled FAYDA_LOCK_V1 decoy/anti-scrape text (1pt-2pt invisible placeholder layer in API PDFs)
+      if (rawFs > 0 && rawFs < 3.6) return null;
+      if (_hasLockWatermark && s.length >= 2 && rawW > 0 && (rawW / s.length) < 1.8) return null;
+      const fs = Math.max(5, rawFs || 9);
       const x = (tr[4] || 0) / PW;
       const y = 1 - (tr[5] || 0) / PH;
-      const w = Math.max((it.width || 0) / PW, (s.length * fs * 0.42) / PW);
-      return { t: s, x, x1: x + w, y, w, font: it.fontName || "", order: idx };
+      const w = Math.max(rawW / PW, (s.length * fs * 0.42) / PW);
+      return { t: s, x, x1: x + w, y, w, fs: rawFs || fs, font: it.fontName || "", order: idx };
     })
     .filter(Boolean);
 
@@ -1772,8 +1929,8 @@ async function extractFastPDF(file) {
   let _pdfHadWhiteCoverRects = false;
   const _coverRects = [];
   try {
-    if (typeof page.getOperatorList === "function" && pdfjsLib && pdfjsLib.OPS) {
-      const OPS = pdfjsLib.OPS;
+    if (typeof page.getOperatorList === "function" && pdfjs && pdfjs.OPS) {
+      const OPS = pdfjs.OPS;
       const opList = await page.getOperatorList();
       const fnArr = opList.fnArray || [];
       const argsArr = opList.argsArray || [];
@@ -2078,19 +2235,56 @@ async function extractFastPDF(file) {
     return c;
   };
   const parseDatePair = (txt) => {
-    const clean = (txt || "").replace(/[^\w\/|\s.-]/g, " ");
-    const ec = (clean.match(/\d{4}[\/.-]\d{2}[\/.-]\d{2}/) || [""])[0].replace(/[.-]/g, "/");
-    const gc = (clean.match(/\d{4}[\/.-][A-Za-z]{3}[\/.-]\d{2}/) || [""])[0].replace(/[.-]/g, "/");
-    return [ec, gc];
+    const clean = (txt || "").replace(/[^\w\/|\s.-]/g, " ").replace(/\s+/g, " ").trim();
+    const normEc = (d) => {
+      if (!d) return "";
+      const s = d.replace(/[.-]/g, "/");
+      const mDmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+      if (mDmy) return `${mDmy[3]}/${mDmy[2].padStart(2, "0")}/${mDmy[1].padStart(2, "0")}`;
+      const mYmd = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(s);
+      if (mYmd) return `${mYmd[1]}/${mYmd[2].padStart(2, "0")}/${mYmd[3].padStart(2, "0")}`;
+      return s;
+    };
+    const normGc = (d) => {
+      if (!d) return "";
+      const s = d.replace(/[.-]/g, "/");
+      const mMon = /^(\d{4})\/([A-Za-z]{3})\/(\d{1,2})$/.exec(s);
+      if (mMon) {
+        const mon = mMon[2].charAt(0).toUpperCase() + mMon[2].slice(1).toLowerCase();
+        return `${mMon[1]}/${mon}/${mMon[3].padStart(2, "0")}`;
+      }
+      const mNum = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(s);
+      if (mNum) {
+        const mi = parseInt(mNum[2], 10) - 1;
+        if (mi >= 0 && mi < 12) return `${mNum[1]}/${MONS[mi]}/${mNum[3].padStart(2, "0")}`;
+      }
+      return fmtGC(s);
+    };
+
+    const parts = clean.split("|").map(p => p.trim()).filter(Boolean);
+    const dateRe = /\b(?:\d{4}[\/.-](?:[A-Za-z]{3}|\d{1,2})[\/.-]\d{1,2}|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})\b/g;
+    if (parts.length >= 2) {
+      const m1 = parts[0].match(dateRe);
+      const m2 = parts[1].match(dateRe);
+      if (m1 && m2) return [normEc(m1[0]), normGc(m2[0])];
+    }
+    const all = clean.match(dateRe) || [];
+    if (all.length >= 2) {
+      return [normEc(all[0]), normGc(all[1])];
+    }
+    const ec = (clean.match(/\d{4}[\/.-]\d{2}[\/.-]\d{2}|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4}/) || [""])[0];
+    const gc = (clean.match(/\d{4}[\/.-][A-Za-z]{3}[\/.-]\d{2}/) || [""])[0];
+    return [normEc(ec), normGc(gc)];
   };
 
   const _hasMetaNums = Boolean(_embeddedMeta && _embeddedMeta.expiry_date && _embeddedMeta.date_of_issue && _embeddedMeta.id_number);
   if (!_hasMetaNums) try {
     if (!engWorker) engWorker = await Tesseract.createWorker("eng");
+    // Tightened crops (v471): excludes header labels above Expiry and QR pixels above FIN
     const [rExp, rIss, rFin] = await Promise.all([
-      engWorker.recognize(prepStrip(cropCanvas(pgCv, 0.685, 0.318, 0.175, 0.028))),
+      engWorker.recognize(prepStrip(cropCanvas(pgCv, 0.688, 0.326, 0.165, 0.020))),
       engWorker.recognize(prepStrip(cropCanvas(pgCv, 0.890, 0.130, 0.035, 0.145, -90))),
-      engWorker.recognize(prepStrip(cropCanvas(pgCv, 0.805, 0.572, 0.115, 0.030)))
+      engWorker.recognize(prepStrip(cropCanvas(pgCv, 0.818, 0.580, 0.105, 0.022)))
     ]);
 
     const [expEc, expGc] = parseDatePair(rExp.data.text);
@@ -2101,7 +2295,8 @@ async function extractFastPDF(file) {
     if (issEc) f.date_of_issue_eth = issEc;
     if (issGc) f.date_of_issue = issGc;
 
-    const finM = rFin.data.text.replace(/[^\d\s]/g, " ").match(/\b(\d{4})\s*(\d{4})\s*(\d{4})\b/);
+    const finClean = (rFin.data.text || "").replace(/[Oo]/g, "0").replace(/[Il|]/g, "1").replace(/[^\d\s]/g, " ");
+    const finM = finClean.match(/\b(\d{4})\s*(\d{4})\s*(\d{4})\b/) || finClean.replace(/\s+/g, "").match(/(\d{4})(\d{4})(\d{4})/);
     if (finM) f.id_number = `${finM[1]} ${finM[2]} ${finM[3]}`;
   } catch (err) {
     console.warn("Micro-OCR skipped:", err);
@@ -2249,10 +2444,22 @@ async function extractFastPDF(file) {
     f.nationality = dedupHalf(f.nationality || "Ethiopian") || "Ethiopian";
     if (f.nationality_am) f.nationality_am = dedupHalf(f.nationality_am);
 
-    f.region_am = dedupHalf(stripIfRemainder(f.region_am, /አዲስ\s+አበባ/g));
-    f.region    = dedupHalf(stripIfRemainder(f.region, /\bAddis\s+Ababa\b/gi));
-    f.zone_am   = dedupHalf(stripIfRemainder(f.zone_am, /ቦሌ/g));
-    f.zone      = dedupHalf(stripIfRemainder(f.zone, /\bBole\b/gi));
+    f.region_am = dedupHalf(f.region_am);
+    f.region    = dedupHalf(f.region);
+    f.zone_am   = dedupHalf(f.zone_am);
+    f.zone      = dedupHalf(f.zone);
+    const stripIfNotHyphenated = (val, termRe) => {
+      const t = String(val || "").replace(/\s+/g, " ").trim();
+      if (!t || /[-–—]\s*(?:አዲስ\s+አበባ|Addis\s+Ababa|ቦሌ|Bole)\s*$/i.test(t)) return t;
+      const cleaned = t.replace(termRe, " ").replace(/\s+/g, " ").trim();
+      return cleaned.length >= 2 ? cleaned : t;
+    };
+    if (hadDummyMarkers) {
+      f.region_am = stripIfNotHyphenated(f.region_am, /አዲስ\s+አበባ/g);
+      f.region    = stripIfNotHyphenated(f.region, /\bAddis\s+Ababa\b/gi);
+      f.zone_am   = stripIfNotHyphenated(f.zone_am, /ቦሌ/g);
+      f.zone      = stripIfNotHyphenated(f.zone, /\bBole\b/gi);
+    }
 
     f.woreda_am = dedupHalf(f.woreda_am);
     f.woreda    = dedupHalf(f.woreda);
@@ -3453,7 +3660,7 @@ async function runBulkPdfBatch(bw = false, onEachGenerated = null) {
         : null;
       const rec = {
         fcn: f.fan_number || f.id_number || "—",
-        file: (f.full_name_en ? f.full_name_en.replace(/[^a-z0-9]+/gi, "_") : ord.label.replace(/\.[a-z0-9]+$/i, "").replace(/[^a-z0-9]+/gi, "_")) + "_pair",
+        file: window.faydaCleanFileName(f.full_name_en || ord.label, "pdf").replace(/\.pdf$/i, ""),
         t: baseTime + idx * 1000,
         img: snapImg
       };
@@ -4063,16 +4270,55 @@ function drawPortrait(c, img, x, y, w, h, bw, keepWhite, preCut) {
     ? `grayscale(1) brightness(${(lowLightBoost * 0.98).toFixed(2)}) contrast(1.13)`
     : `brightness(${lowLightBoost.toFixed(2)}) contrast(1.09) saturate(1.12)`;
 
-  // v434: Full-person contain fit anchored to bottom edge (keeps 100% of head, shoulders & chest)
+  // v472: Trim any trailing white/blank horizontal line at the bottom edge of the portrait
+  let srcH = ih;
+  if (!keepWhite && ih > 36 && iw > 16) {
+    try {
+      const cCtx = clean.getContext && clean.getContext("2d");
+      if (cCtx) {
+        const maxScan = Math.min(40, Math.round(ih * 0.12));
+        const scanTop = Math.max(0, ih - maxScan);
+        const stripH = ih - scanTop;
+        const sd = cCtx.getImageData(0, scanTop, iw, stripH).data;
+        let cutRows = 0;
+        for (let r = stripH - 1; r >= 0; r--) {
+          let opq = 0, whiteOpq = 0;
+          const rowOff = r * iw * 4;
+          for (let x0 = 0; x0 < iw; x0++) {
+            const p = rowOff + x0 * 4;
+            const a = sd[p + 3];
+            if (a < 18) continue;
+            opq++;
+            const cr = sd[p], cg = sd[p + 1], cb = sd[p + 2];
+            if (cr > 224 && cg > 224 && cb > 224 && (Math.max(cr, cg, cb) - Math.min(cr, cg, cb)) < 22) {
+              whiteOpq++;
+            }
+          }
+          const isBlankRow = (opq / iw) < 0.04;
+          const isWhiteLine = opq > 0 && (whiteOpq / opq) >= 0.92;
+          if (isBlankRow || isWhiteLine) {
+            cutRows++;
+          } else {
+            break;
+          }
+        }
+        if (cutRows > 0 && (ih - cutRows) > 32) {
+          srcH = ih - cutRows;
+        }
+      }
+    } catch (_) {}
+  }
+
+  // v434/v472: Full-person contain fit anchored cleanly to bottom edge (zero white line)
   const insetX = 0;
   const maxW = Math.max(1, pCv.width - insetX * 2);
   const maxH = pCv.height;
-  const sc = Math.min(maxW / iw, maxH / ih);
+  const sc = Math.min(maxW / iw, maxH / srcH);
   const drawW = Math.max(1, Math.round(iw * sc));
-  const drawH = Math.max(1, Math.round(ih * sc));
+  const drawH = Math.max(1, Math.round(srcH * sc));
   const dx = Math.round((pCv.width - drawW) * 0.5);
   const dy = Math.max(0, pCv.height - drawH);
-  pCtx.drawImage(clean, 0, 0, iw, ih, dx, dy, drawW, drawH);
+  pCtx.drawImage(clean, 0, 0, iw, srcH, dx, dy, drawW, drawH);
 
   if (!keepWhite && !preCut) {
     try {
@@ -4372,11 +4618,32 @@ window._faydaLabHelpers = (function () {
         return (ml < 34 && sd < 14);
       }
 
+      function isWhiteLineRow(y) {
+        let whiteCnt = 0, sL = 0, sL2 = 0, n = 0;
+        for (let x = 0; x < w; x += 2) {
+          const p = (y * w + x) * 4;
+          const a = data[p + 3];
+          if (a < 20) { whiteCnt++; sL += 255; sL2 += 255 * 255; n++; continue; }
+          const r = data[p], g = data[p + 1], b = data[p + 2];
+          const l = (r + g + b) / 3;
+          const sat = Math.max(r, g, b) - Math.min(r, g, b);
+          if (r > 224 && g > 224 && b > 224 && sat < 22) whiteCnt++;
+          sL += l; sL2 += l * l; n++;
+        }
+        if (!n) return false;
+        const ml = sL / n, sd = Math.sqrt(Math.max(0, sL2 / n - ml * ml));
+        return (whiteCnt / n >= 0.93 && ml > 228 && sd < 18);
+      }
+
+      const maxBotWhite = Math.min(36, Math.max(6, Math.round(h * 0.10)));
+      const maxTopWhite = Math.min(8, Math.max(2, Math.round(h * 0.025)));
       let top = 0, left = 0, right = w, bot = h;
       while (top < maxEdge && isDarkLineRow(top)) top++;
+      while (top < maxTopWhite && isWhiteLineRow(top)) top++;
       while (left < maxEdge && isDarkLineCol(left)) left++;
       while ((w - right) < maxEdge && isDarkLineCol(right - 1)) right--;
       while ((h - bot) < maxEdge && isDarkLineRow(bot - 1)) bot--;
+      while ((h - bot) < maxBotWhite && (bot - top) > 32 && (isWhiteLineRow(bot - 1) || isDarkLineRow(bot - 1))) bot--;
 
       if (top === 0 && left === 0 && right === w && bot === h) {
         srcCv._faydaBorderStripped = true;
@@ -5383,13 +5650,11 @@ async function render(rawF, bw) {
   drawFrontRightStar(cf);
   if (imgFlag) {
     try { cf.imageSmoothingEnabled = true; cf.imageSmoothingQuality = "high"; } catch (_) {}
-    cf.drawImage(imgFlag, sx(62), sy(20), sx(144), sy(78));
+    cf.drawImage(imgFlag, sx(62), sy(19.5), sx(142), sy(74.5));
   }
-  // Draw HD circular National ID logo (transparent outer edge) & text-only bilingual label
-  // directly on the active template background (works cleanly across all 12 templates)
-  drawNationalIdBadge(cf, sx(774), sy(58), sx(38));
-  txf("ብሔራዊ መታወቂያ", 884, 50, 17.5, "#0b4f64", "700", "center", 166);
-  txf("National ID", 884, 76, 21.5, "#0b4f64", "700", "center", 166);
+  drawNationalIdBadge(cf, sx(782), sy(55), sx(42));
+  txf("ብሔራዊ መታወቂያ", 888, 49, 17.5, "#0b4f64", "700", "center", 158);
+  txf("National ID", 888, 75, 21.5, "#0b4f64", "700", "center", 158);
   cf.restore();
 
   /* Header text */
@@ -5453,14 +5718,14 @@ async function render(rawF, bw) {
   drawPortrait(cf, activePortrait, sx(822), sy(454), sx(98), sy(122), profileBw, keepWhite, true);
 
   /* Metallic gold "ፋይዳ" wordmark */
-  drawFaydaWordmark(cf, sx(791), sy(382), sx(156), sy(62), false);
+  drawFaydaWordmark(cf, sx(790), sy(386), sx(152), sy(48), false);
 
-  /* Front Details Column (x = 398) — Labels + Values */
+  /* Front Details Column (x = 398) — Exact Reference Baselines */
   txf("ሙሉ ስም | Full Name", 398, 152, 20, lc, "800", "left", 520);
-  txf(v("full_name_am"), 398, 185, 25, INK, "800", "left", 520);
-  txf(v("full_name_en"), 398, 218, 26, INK, "800", "left", 520);
+  txf(v("full_name_am"), 398, 187, 25, INK, "800", "left", 520);
+  txf(v("full_name_en"), 398, 222, 26, INK, "800", "left", 520);
 
-  txf("የትውልድ ቀን | Date of Birth", 398, 256, 20, lc, "800", "left", 420);
+  txf("የትውልድ ቀን | Date of Birth", 398, 258, 20, lc, "800", "left", 420);
   const fmtEcMon = (d) => {
     const m = /^(\d{4})[\/.\-](\d{1,2})[\/.\-](\d{1,2})$/.exec(String(d || "").trim());
     if (!m) return d;
@@ -5469,38 +5734,41 @@ async function render(rawF, bw) {
     return `${m[1]}/${mon}/${m[3].padStart(2, "0")}`;
   };
   const dobText = [v("date_of_birth_eth"), fmtGC(v("date_of_birth"))].filter(Boolean).join(" | ");
-  txf(dobText, 398, 288, 25.5, INK, "800", "left", 420);
+  txf(dobText, 398, 293, 25.5, INK, "800", "left", 420);
 
   txf("ጾታ | Sex", 398, 326, 20, lc, "800", "left", 320);
   const sexText = v("sex") ? `${v("sex_am") || (v("sex") === "Female" ? "ሴት" : "ወንድ")} | ${v("sex")}` : "";
   txf(sexText, 398, 359, 26, INK, "800", "left", 320);
 
-  txf("የሚያበቃበት ቀን | Date of Expiry", 398, 396, 20, lc, "800", "left", 420);
+  txf("የሚያበቃበት ቀን | Date of Expiry", 398, 397, 20, lc, "800", "left", 420);
   const expText = [v("expiry_date_eth"), v("expiry_date")].filter(Boolean).join(" | ");
-  txf(expText, 398, 428, 25.5, INK, "800", "left", 420);
+  txf(expText, 398, 430, 25.5, INK, "800", "left", 420);
 
-  /* FAN Label + White Barcode Box */
+  /* FAN Label + Exact-Position White Barcode Box (v485: fixes compressed barcode) */
   txf("ካርድ", 397, 501, 22, lc, "700", "left", 46);
   txf("ቁጥር", 397, 529, 22, lc, "700", "left", 46);
   txf("FAN", 397, 557, 22, lc, "700", "left", 46);
 
-  roundRectPath(cf, sx(450), sy(468), sx(274), sy(112), 12);
+  const fanRaw = v("fan_number").replace(/\D/g, "") || "0000000000000000";
+  const fanDisplay = fanRaw.replace(/(\d{4})(?=\d)/g, "$1 ").trim();
+
+  const boxX = 450, boxY = 469, boxW = 269, boxH = 107;
+  const barX = 462, barY = 504, barW = 246, barH = 64;
+
+  roundRectPath(cf, sx(boxX), sy(boxY), sx(boxW), sy(boxH), 10);
   cf.fillStyle = "#ffffff";
   cf.fill();
 
-  const fanRaw = v("fan_number").replace(/\D/g, "") || "0000000000000000";
-  const fanDisplay = fanRaw.replace(/(\d{4})(?=\d)/g, "$1 ").trim();
-  const barX = 462, barW = 250;
   try {
     cf.save();
     cf.fillStyle = INK;
     cf.font = F(20.5, "800");
     cf.textAlign = "left";
     const chars = [...fanDisplay];
-    if (chars.length > 1) {
-      const glyphWidths = chars.map(ch => cf.measureText(ch).width);
-      const totalGlyphW = glyphWidths.reduce((acc, w) => acc + w, 0);
-      const targetW = sx(barW);
+    const targetW = sx(barW);
+    const glyphWidths = chars.map(ch => cf.measureText(ch).width);
+    const totalGlyphW = glyphWidths.reduce((acc, w) => acc + w, 0);
+    if (chars.length > 1 && totalGlyphW < targetW) {
       const gapSpace = (targetW - totalGlyphW) / (chars.length - 1);
       let curX = sx(barX);
       const yPos = sy(493);
@@ -5509,18 +5777,41 @@ async function render(rawF, bw) {
         curX += glyphWidths[i] + gapSpace;
       }
     } else {
-      cf.fillText(fanDisplay, sx(barX), sy(493), sx(barW));
+      cf.textAlign = "center";
+      cf.fillText(fanDisplay, sx(barX + barW / 2), sy(493), targetW);
     }
     cf.restore();
   } catch (_) {
-    txf(fanDisplay, barX, 493, 20.5, INK, "800", "left", barW);
+    txf(fanDisplay, barX + barW / 2, 493, 20.5, INK, "800", "center", barW);
   }
 
   try {
     const b = document.createElement("canvas");
-    JsBarcode(b, fanRaw, { format: "CODE128", displayValue: false, height: 68, margin: 0, width: 2.2 });
-    cf.drawImage(b, sx(barX), sy(503), sx(barW), sy(66));
-  } catch (_) {}
+    if (typeof JsBarcode === "function") {
+      JsBarcode(b, fanRaw, {
+        format: "CODE128",
+        displayValue: false,
+        height: Math.max(120, Math.round(sy(barH))),
+        margin: 0,
+        width: 4,
+        lineColor: "#000000",
+        background: "#ffffff"
+      });
+      if (b.width > 10 && b.height > 10) {
+        cf.save();
+        cf.imageSmoothingEnabled = false;
+        cf.drawImage(
+          b,
+          0, 0, b.width, b.height,
+          Math.round(sx(barX)), Math.round(sy(barY)),
+          Math.round(sx(barW)), Math.round(sy(barH))
+        );
+        cf.restore();
+      }
+    }
+  } catch (err) {
+    console.warn("CODE128 barcode render failed:", err);
+  }
 
   /* ================= BACK CARD ================= */
   const bc = document.createElement("canvas");
@@ -5558,8 +5849,8 @@ async function render(rawF, bw) {
   const natAm = /ethiopia/i.test(natLabel) ? "ኢትዮጵያዊ" : (v("nationality_am") || natLabel);
   txb(`${natAm} | ${natLabel}`, 55, 187, 27, INK, "800", "left", 384);
 
-  /* 1. Large QR Code White Box (Right Half) — drawn FIRST with ZERO mask */
-  roundRectPath(cb, sx(448), sy(28), sx(518), sy(518), 12);
+  /* 1. Large QR Code White Box (Right Half) — Exact Reference Bounds */
+  roundRectPath(cb, sx(448), sy(29), sx(513), sy(514), 12);
   cb.fillStyle = "#ffffff";
   cb.fill();
   if (qrImg) {
@@ -5567,10 +5858,10 @@ async function render(rawF, bw) {
     cb.imageSmoothingEnabled = false;
     cb.globalAlpha = 1.0;
     cb.globalCompositeOperation = "source-over";
-    const qx = Math.round(sx(460));
-    const qy = Math.round(sy(40));
-    const qw = Math.max(1, Math.round(sx(494)));
-    const qh = Math.max(1, Math.round(sy(494)));
+    const qx = Math.round(sx(467));
+    const qy = Math.round(sy(48));
+    const qw = Math.max(1, Math.round(sx(477)));
+    const qh = Math.max(1, Math.round(sy(476)));
     cb.fillStyle = "#ffffff";
     cb.fillRect(qx, qy, qw, qh);
     cb.drawImage(qrImg, qx, qy, qw, qh);
@@ -5579,12 +5870,12 @@ async function render(rawF, bw) {
     const q = qrcode(0, "M");
     q.addData(v("qr_data") || v("id_number") || v("fan_number"));
     q.make();
-    const n = q.getModuleCount(), cell = sx(494) / n;
+    const n = q.getModuleCount(), cell = sx(477) / n;
     cb.fillStyle = "#000";
     for (let r = 0; r < n; r++) {
       for (let k = 0; k < n; k++) {
         if (q.isDark(r, k)) {
-          cb.fillRect(sx(460) + k * cell, sy(40) + r * cell, cell + 0.5, cell + 0.5);
+          cb.fillRect(sx(467) + k * cell, sy(48) + r * cell, cell + 0.5, cell + 0.5);
         }
       }
     }
@@ -5750,23 +6041,23 @@ async function render(rawF, bw) {
   });
   cb.restore();
 
-  /* FIN White Box (Bottom-Left) */
-  roundRectPath(cb, sx(55), sy(510), sx(292), sy(40), 7);
+  /* FIN White Box (Bottom-Left) — Exact Reference Bounds */
+  roundRectPath(cb, sx(55), sy(510), sx(289), sy(37), 7);
   cb.fillStyle = "#ffffff";
   cb.fill();
-  txb("ፋይዳ", 82, 525, 10, INK, "700", "center", 48);
-  txb("ልዩ ቁጥር", 82, 539, 10, INK, "700", "center", 48);
+  txb("ፋይዳ", 82, 524, 10, INK, "700", "center", 48);
+  txb("ልዩ ቁጥር", 82, 537, 10, INK, "700", "center", 48);
   cb.strokeStyle = "#888";
   cb.lineWidth = 1.5;
   cb.beginPath();
-  cb.moveTo(sx(110), sy(516));
-  cb.lineTo(sx(110), sy(544));
+  cb.moveTo(sx(110), sy(515));
+  cb.lineTo(sx(110), sy(542));
   cb.stroke();
   const finDigits = v("id_number").replace(/\D/g, "");
   const finFmt = finDigits
     ? finDigits.replace(/(\d{4})(?=\d)/g, "$1-").trim()
     : v("id_number").trim();
-  txb(`FIN ${finFmt}`, 118, 538, 22, INK, "800", "left", 220);
+  txb(`FIN ${finFmt}`, 118, 536, 22, INK, "800", "left", 218);
 
   /* Bottom Legal Disclaimer */
   txb("ይህ መታወቂያ ጠፍቶ ካገኛችሁት በአቅራቢያዎ ላለ ፖሊስ ጣቢያ ወይም ለተቋሙ ያስረክቡ። ለተጨማሪ 9779 ላይ ይደውሉ ወይም id.et/cardprint ይጎብኙ።", 55, 579, 12.2, "#1f2937", "600", "left", 690);
@@ -5896,18 +6187,107 @@ async function buildA4Mirrored(streamItems) {
 }
 window.buildA4Mirrored = buildA4Mirrored;
 
-const safeName = () => ((lastData.full_name_en || "fayda_id").replace(/[^a-z0-9]+/gi, "_"));
+async function buildA4Normal(streamItems) {
+  const A4W = 4960, A4H = 7016;
+  const c = document.createElement("canvas");
+  c.width = A4W; c.height = A4H;
+  const x = c.getContext("2d");
+  applyHighQualitySmoothing(x);
+  x.fillStyle = "#ffffff";
+  x.fillRect(0, 0, A4W, A4H);
+
+  const padX = 240, padTop = 0, padBottom = 220, colGap = 220;
+  const maxCardW = Math.floor((A4W - padX * 2 - colGap) / 2);
+  const availH = A4H - padTop - padBottom;
+  const slotStep = Math.floor(availH / 5);
+  const drawH = Math.min(Math.round(maxCardW * (CH / CW)), slotStep - 36);
+  const drawW = Math.round(drawH * (CW / CH));
+  const totalRowW = drawW * 2 + colGap;
+  const startX = Math.floor((A4W - totalRowW) / 2);
+  const leftCardX = startX;
+  const rightCardX = startX + drawW + colGap;
+
+  const drawPvcRowRulerMarks = (ry) => {
+    x.save();
+    x.strokeStyle = "#cbd5e1";
+    x.lineWidth = 2;
+    const tick = 14;
+    [leftCardX, rightCardX].forEach(bx => {
+      x.beginPath();
+      x.moveTo(bx - 6, ry + tick); x.lineTo(bx - 6, ry - 4); x.lineTo(bx + tick, ry - 4);
+      x.moveTo(bx + drawW - tick, ry - 4); x.lineTo(bx + drawW + 6, ry - 4); x.lineTo(bx + drawW + 6, ry + tick);
+      x.moveTo(bx - 6, ry + drawH - tick); x.lineTo(bx - 6, ry + drawH + 4); x.lineTo(bx + tick, ry + drawH + 4);
+      x.moveTo(bx + drawW - tick, ry + drawH + 4); x.lineTo(bx + drawW + 6, ry + drawH + 4); x.lineTo(bx + drawW + 6, ry + drawH - tick);
+      x.stroke();
+    });
+    x.restore();
+  };
+
+  const batch = Array.isArray(streamItems) && streamItems.length > 0
+    ? streamItems.slice(0, 5)
+    : null;
+
+  if (!batch) {
+    if (_frontCanvas && _backCanvas) {
+      const ry = 0;
+      drawPvcRowRulerMarks(ry);
+      x.drawImage(_frontCanvas, leftCardX, ry, drawW, drawH);
+      x.drawImage(_backCanvas, rightCardX, ry, drawW, drawH);
+    }
+    return c;
+  }
+
+  const loadedImgs = await Promise.all(batch.map(item => {
+    if (!item) return Promise.resolve(null);
+    if (item.canvas) return Promise.resolve(item.canvas);
+    if (item.bitmap) return Promise.resolve(item.bitmap);
+    if (item.img) return loadDataImg(item.img);
+    return Promise.resolve(null);
+  }));
+
+  const rows = Math.min(5, batch.length);
+  for (let r = 0; r < rows; r++) {
+    const ry = padTop + r * slotStep + Math.max(0, Math.floor((slotStep - drawH) / 2));
+    drawPvcRowRulerMarks(ry);
+    const im = loadedImgs[r];
+    const iw = im ? (im.naturalWidth || im.width || 0) : 0;
+    const ih = im ? (im.naturalHeight || im.height || 0) : 0;
+    if (im && iw > 0 && ih > 0) {
+      const isPair = iw > ih * 1.45;
+      if (isPair) {
+        const ratio = CW / (CW * 2 + GAP);
+        const srcCardW = Math.round(iw * ratio);
+        x.drawImage(im, 0, 0, srcCardW, ih, leftCardX, ry, drawW, drawH);
+        x.drawImage(im, iw - srcCardW, 0, srcCardW, ih, rightCardX, ry, drawW, drawH);
+      } else {
+        x.drawImage(im, leftCardX, ry, drawW, drawH);
+      }
+    } else if (r === 0 && _frontCanvas && _backCanvas) {
+      x.drawImage(_frontCanvas, leftCardX, ry, drawW, drawH);
+      x.drawImage(_backCanvas, rightCardX, ry, drawW, drawH);
+    }
+    await _yieldFrame();
+  }
+  return c;
+}
+window.buildA4Normal = buildA4Normal;
+
+const safeName = () => window.faydaCleanFileName((lastData && (lastData.full_name_en || lastData.fan_number)) || "Document", "pdf").replace(/\.pdf$/i, "");
 
 $("#dl").onclick = async () => {
   const btn = $("#dl");
   if (btn) btn.disabled = true;
   try {
+    if (typeof window.faydaEnsureEditDownloadPaid === "function") {
+      const paidRes = await window.faydaEnsureEditDownloadPaid("live", "download");
+      if (!paidRes || !paidRes.ok) return;
+    }
     const blob = await _canvasToBlobAsync($("#out"), "image/jpeg", 0.96);
-    _downloadBlobFast(blob, `color_normal_card_efayda_${safeName()}.jpg`);
+    _downloadBlobFast(blob, `${safeName()}.jpg`);
   } catch (_) {
     const a = document.createElement("a");
     a.href = $("#out").toDataURL("image/jpeg", 0.96);
-    a.download = `color_normal_card_efayda_${safeName()}.jpg`;
+    a.download = `${safeName()}.jpg`;
     a.click();
   } finally {
     if (btn) btn.disabled = false;
@@ -5920,11 +6300,15 @@ if ($("#dl-a4")) {
     if (btn) btn.disabled = true;
     try {
       const batch = Array.isArray(window._lastBulkItems) && window._lastBulkItems.length > 1 ? window._lastBulkItems : null;
+      if (typeof window.faydaEnsureEditDownloadPaid === "function") {
+        const paidRes = await window.faydaEnsureEditDownloadPaid(batch ? batch : "live", "download");
+        if (!paidRes || !paidRes.ok) return;
+      }
       if (!batch) {
         await _yieldFrame();
         const a4 = await buildA4Mirrored();
         const blob = await window.faydaExportHdA4JpegBlob(a4, 1);
-        _downloadBlobFast(blob, `color_A4_efayda_${safeName()}.jpg`);
+        _downloadBlobFast(blob, `${safeName()}.jpg`);
         return;
       }
       const totalSheets = Math.ceil(batch.length / 5);
@@ -5932,8 +6316,8 @@ if ($("#dl-a4")) {
         const chunk = batch.slice(s * 5, (s + 1) * 5);
         const a4 = await buildA4Mirrored(chunk);
         const blob = await window.faydaExportHdA4JpegBlob(a4, chunk.length);
-        _downloadBlobFast(blob, `A4_5in1_Sheet_${s + 1}_of_${totalSheets}.jpg`);
-        await new Promise(res => setTimeout(res, 220));
+        _downloadBlobFast(blob, window.faydaBatchFileName(chunk, "jpg"));
+        await new Promise(res => setTimeout(res, 40));
       }
       toast(`Downloaded ${totalSheets} merged A4 sheet(s) (${batch.length} IDs in sequence) ✓`, "ok");
     } finally {
@@ -5947,9 +6331,13 @@ if ($("#dl-pdf")) {
     const btn = $("#dl-pdf");
     if (btn) btn.disabled = true;
     try {
+      if (typeof window.faydaEnsureEditDownloadPaid === "function") {
+        const paidRes = await window.faydaEnsureEditDownloadPaid("live", "download");
+        if (!paidRes || !paidRes.ok) return;
+      }
       await _yieldFrame();
       const blob = await window.faydaCardImageToPdfBlob($("#out"));
-      _downloadBlobFast(blob, `color_normal_card_efayda_${safeName()}.pdf`);
+      _downloadBlobFast(blob, `${safeName()}.pdf`);
       toast("Downloaded Normal Card PDF ✓", "ok");
     } catch (err) {
       toast((err && err.message) || "PDF export failed", "err");
@@ -5965,11 +6353,15 @@ if ($("#dl-a4-pdf")) {
     if (btn) btn.disabled = true;
     try {
       const batch = Array.isArray(window._lastBulkItems) && window._lastBulkItems.length > 1 ? window._lastBulkItems : null;
+      if (typeof window.faydaEnsureEditDownloadPaid === "function") {
+        const paidRes = await window.faydaEnsureEditDownloadPaid(batch ? batch : "live", "download");
+        if (!paidRes || !paidRes.ok) return;
+      }
       if (!batch) {
         await _yieldFrame();
         const a4 = await buildA4Mirrored();
         const blob = await window.faydaCanvasesToA4PdfBlob([a4]);
-        _downloadBlobFast(blob, `color_A4_efayda_${safeName()}.pdf`);
+        _downloadBlobFast(blob, `${safeName()}.pdf`);
         toast("Downloaded Merged A4 Mirrored PDF ✓", "ok");
         return;
       }
@@ -5980,7 +6372,7 @@ if ($("#dl-a4-pdf")) {
         canvases.push(await buildA4Mirrored(chunk));
       }
       const blob = await window.faydaCanvasesToA4PdfBlob(canvases, batch.length);
-      _downloadBlobFast(blob, `A4_5in1_Mirrored_${batch.length}IDs.pdf`);
+      _downloadBlobFast(blob, window.faydaBatchFileName(batch, "pdf"));
       toast(`Downloaded Merged A4 PDF (${totalSheets} page${totalSheets > 1 ? "s" : ""}, ${batch.length} IDs) ✓`, "ok");
     } catch (err) {
       toast((err && err.message) || "A4 PDF export failed", "err");
@@ -5993,6 +6385,10 @@ if ($("#dl-a4-pdf")) {
 if ($("#pr-a4")) {
   $("#pr-a4").onclick = async () => {
     const batch = Array.isArray(window._lastBulkItems) && window._lastBulkItems.length > 1 ? window._lastBulkItems : null;
+    if (typeof window.faydaEnsureEditDownloadPaid === "function") {
+      const paidRes = await window.faydaEnsureEditDownloadPaid(batch ? batch : "live", "print");
+      if (!paidRes || !paidRes.ok) return;
+    }
     const sheets = [];
     if (!batch) {
       sheets.push(to3MBJpeg(await buildA4Mirrored()));
@@ -6149,10 +6545,10 @@ window.applyProfileModeToCardImage = async function(srcUrl, mode) {
   const fx = (x) => (x / 1000) * fw;
   const fy = (y) => (y / 624) * fh;
 
-  const mx = Math.round(fx(68)), my = Math.round(fy(168));
-  const mw = Math.max(1, Math.round(fx(312))), mh = Math.max(1, Math.round(fy(396)));
-  const gx = Math.round(fx(824)), gy = Math.round(fy(460));
-  const gw = Math.max(1, Math.round(fx(94))), gh = Math.max(1, Math.round(fy(114)));
+  const mx = Math.round(fx(58)), my = Math.round(fy(120));
+  const mw = Math.max(1, Math.round(fx(316))), mh = Math.max(1, Math.round(fy(456)));
+  const gx = Math.round(fx(822)), gy = Math.round(fy(454));
+  const gw = Math.max(1, Math.round(fx(98))), gh = Math.max(1, Math.round(fy(122)));
 
   const prevUncrop = window._faydaLastCutoutUncropped;
   const prevInfo = window._faydaLastCutoutInfo;
@@ -6183,12 +6579,12 @@ window.applyProfileModeToCardImage = async function(srcUrl, mode) {
       // Soft white halo clipped safely inside the portrait column (leaves issue dates & right text crisp)
       ctx.save();
       ctx.beginPath();
-      ctx.rect(fx(46), fy(138), fx(348), fy(438));
+      ctx.rect(fx(46), fy(108), fx(344), fy(474));
       ctx.clip();
-      const hx = fx(224), hy = fy(345), hr = fx(192);
-      const hg = ctx.createRadialGradient(hx, hy, fx(28), hx, hy, hr);
+      const hx = fx(216), hy = fy(358), hr = fx(215);
+      const hg = ctx.createRadialGradient(hx, hy, fx(30), hx, hy, hr);
       hg.addColorStop(0, "rgba(255,255,255,0.96)");
-      hg.addColorStop(0.56, "rgba(255,255,255,0.82)");
+      hg.addColorStop(0.58, "rgba(255,255,255,0.82)");
       hg.addColorStop(1, "rgba(255,255,255,0)");
       ctx.fillStyle = hg;
       ctx.beginPath();
@@ -6632,6 +7028,8 @@ async function _loadCanvasSafeImg(src) {
 }
 
 function _clearPrevCardState() {
+  window._faydaLiveEditCharge = null;
+  if (typeof window.faydaRefreshLiveEditBadge === "function") { try { window.faydaRefreshLiveEditBadge(); } catch (_) {} }
   qrImg = null;
   portraitImg = null;
   window._rawPortraitImg = null;
